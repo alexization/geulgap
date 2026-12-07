@@ -24,4 +24,18 @@
 
 - 문서, PR, 결정 기록은 한국어로 쓴다. 커밋 메시지는 영어 Conventional Commits다.
 - 수치와 결과는 실제로 돌려서 나온 것만 적는다.
-- PR 본문은 `.github/pull_request_template.md`를 따른다. "AI가 돌린 확인"에는 실행한 명령과 결과를 적고, "내가 확인한 것"은 사람 몫으로 비워 둔다.
+- PR 본문은 리뷰어가 읽는 글이다. `.github/pull_request_template.md`의 네 칸을 채우고, 리뷰 포인트에는 먼저 볼 파일과 판단이 갈릴 수 있는 결정을 적는다.
+
+## Agent skills
+
+### Issue tracker
+
+스펙과 티켓은 gitignore된 `.scratch/`에 마크다운 파일로 둔다. `docs/agents/issue-tracker.md`를 본다.
+
+### Triage labels
+
+기본 다섯 라벨을 그대로 쓴다. `docs/agents/triage-labels.md`를 본다.
+
+### Domain docs
+
+single-context다. 용어는 `GLOSSARY.md`, 결정 기록은 `docs/adr/`에 있다. `docs/agents/domain.md`를 본다.
