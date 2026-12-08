@@ -36,6 +36,9 @@ record PostListResponse(
 		@Schema(description = "글이 속한 채널의 id")
 		Long channelId,
 
+		@Schema(description = "글이 속한 채널의 이름. 조회 시점의 이름이다")
+		String channelName,
+
 		@Schema(description = "제목")
 		String title,
 
@@ -45,10 +48,10 @@ record PostListResponse(
 		@Schema(description = "작성 시각(UTC)")
 		Instant createdAt) {
 
-		// 채널 프록시가 id를 이미 들고 있어 채널 쿼리가 나가지 않는다.
+		// 채널은 지연 로딩이라 getName()이 채널마다 쿼리를 하나씩 낸다(N+1).
 		static PostListItem of(Post post) {
-			return new PostListItem(post.getId(), post.getChannel().getId(), post.getTitle(), post.getPrice(),
-					post.getCreatedAt());
+			return new PostListItem(post.getId(), post.getChannel().getId(), post.getChannel().getName(),
+					post.getTitle(), post.getPrice(), post.getCreatedAt());
 		}
 
 	}

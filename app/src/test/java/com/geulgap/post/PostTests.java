@@ -17,6 +17,8 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -31,6 +33,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import com.geulgap.TestcontainersConfiguration;
 import com.geulgap.auth.AccessTokenIssuer;
 
+import jakarta.persistence.EntityManagerFactory;
+
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
 class PostTests {
@@ -40,6 +44,9 @@ class PostTests {
 
 	@Autowired
 	AccessTokenIssuer accessTokenIssuer;
+
+	@Autowired
+	EntityManagerFactory entityManagerFactory;
 
 	@Value("${local.server.port}")
 	int port;
@@ -359,7 +366,7 @@ class PostTests {
 	}
 
 	@Test
-	@DisplayName("토큰 없이 글 목록이 200이고, 한 줄에 id, channelId, title, price, createdAt만 있고 body가 없다. 유료 글도 제목과 가격이 보인다")
+	@DisplayName("토큰 없이 글 목록이 200이고, 한 줄에 id, channelId, channelName, title, price, createdAt만 있고 body가 없다. 유료 글도 제목과 가격이 보인다")
 	void listsPostsWithoutBody() throws Exception {
 		String token = tokenOf(signUp());
 		long channelId = openChannel(token);
@@ -372,8 +379,8 @@ class PostTests {
 
 		assertThat(response.statusCode()).isEqualTo(200);
 		assertThat(response.body()).startsWith("""
-			{"posts":[{"id":%d,"channelId":%d,"title":"유료 글","price":1000,"createdAt":"%s"},\
-			{"id":%d,"channelId":%d,"title":"무료 글","price":0,"createdAt":"%s"},"""
+			{"posts":[{"id":%d,"channelId":%d,"channelName":"내 채널","title":"유료 글","price":1000,"createdAt":"%s"},\
+			{"id":%d,"channelId":%d,"channelName":"내 채널","title":"무료 글","price":0,"createdAt":"%s"},"""
 			.formatted(idOf(paid), channelId, createdAtOf(paid), idOf(free), channelId, createdAtOf(free)));
 		assertThat(response.body()).doesNotContain("\"body\"");
 	}
@@ -532,6 +539,45 @@ class PostTests {
 			.noneMatch(e -> e.contains("Using filesort"));
 	}
 
+	// 테스트는 차례로 돌아서 이 테스트가 쓴 글 20개가 전체 글 목록의 첫 페이지를 다 채운다.
+	@Test
+	@DisplayName("T17 서로 다른 채널의 글 20개 목록의 쿼리 수는 21번이다(목록 1번 + 채널 20번)")
+	void countsQueriesOfPostsAcrossChannels() throws Exception {
+		List<Long> written = new ArrayList<>();
+		List<String> channelNames = new ArrayList<>();
+		for (int i = 0; i < 20; i++) {
+			String token = tokenOf(signUp());
+			String channelName = "채널 " + i;
+			openChannel(token, channelName);
+			written.addAll(writePosts(token, 1));
+			channelNames.add(channelName);
+		}
+		Statistics statistics = clearedStatistics();
+
+		String body = send("GET", "/posts", null, null).body();
+		long queries = statistics.getPrepareStatementCount();
+
+		assertThat(postIdsOf(body)).isEqualTo(written.reversed());
+		assertThat(channelNamesOf(body)).isEqualTo(channelNames.reversed());
+		assertThat(queries).isEqualTo(21);
+	}
+
+	@Test
+	@DisplayName("한 채널의 글 20개 목록의 쿼리 수는 3번이다(채널이 있는지 확인 1번 + 목록 1번 + 채널 1번)")
+	void countsQueriesOfChannelPosts() throws Exception {
+		String token = tokenOf(signUp());
+		long channelId = openChannel(token, "한 채널");
+		List<Long> written = writePosts(token, 20);
+		Statistics statistics = clearedStatistics();
+
+		String body = send("GET", "/channels/" + channelId + "/posts", null, null).body();
+		long queries = statistics.getPrepareStatementCount();
+
+		assertThat(postIdsOf(body)).isEqualTo(written.reversed());
+		assertThat(channelNamesOf(body)).hasSize(20).containsOnly("한 채널");
+		assertThat(queries).isEqualTo(3);
+	}
+
 	private List<Long> writePosts(String token, int count) throws Exception {
 		List<Long> ids = new ArrayList<>();
 		for (int i = 0; i < count; i++) {
@@ -552,9 +598,25 @@ class PostTests {
 	}
 
 	private long openChannel(String token) throws Exception {
+		return openChannel(token, "내 채널");
+	}
+
+	private long openChannel(String token, String name) throws Exception {
 		String body = send("POST", "/channels", """
-			{"name":"내 채널"}""", token).body();
+			{"name":"%s"}""".formatted(name), token).body();
 		return idOf(body);
+	}
+
+	private static List<String> channelNamesOf(String body) {
+		return Pattern.compile("\"channelName\":\"([^\"]*)\"").matcher(body).results().map(m -> m.group(1)).toList();
+	}
+
+	// 통계는 SessionFactory 전체의 누적값이다. 테스트가 차례로 돌아서 비운 뒤의 요청 하나만 잡힌다.
+	private Statistics clearedStatistics() {
+		Statistics statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+		statistics.setStatisticsEnabled(true);
+		statistics.clear();
+		return statistics;
 	}
 
 	private String tokenOf(long memberId) {
