@@ -390,6 +390,101 @@ class PostTests {
 			{"posts":[],"nextCursor":null}""");
 	}
 
+	@Test
+	@DisplayName("채널에 글 45개를 쓰면 채널 목록이 20개, 20개, 5개로 넘어가고 마지막 nextCursor가 null이다. 다른 채널의 글은 섞이지 않는다")
+	void pagesChannelPosts() throws Exception {
+		String token = tokenOf(signUp());
+		long channelId = openChannel(token);
+		String otherToken = tokenOf(signUp());
+		openChannel(otherToken);
+		List<Long> written = new ArrayList<>(writePosts(token, 30));
+		writePosts(otherToken, 1);
+		written.addAll(writePosts(token, 15));
+
+		String first = send("GET", "/channels/" + channelId + "/posts", null, null).body();
+		String second = send("GET", "/channels/" + channelId + "/posts?cursor=" + nextCursorOf(first), null, null).body();
+		String third = send("GET", "/channels/" + channelId + "/posts?cursor=" + nextCursorOf(second), null, null).body();
+
+		assertThat(postIdsOf(first)).isEqualTo(written.reversed().subList(0, 20));
+		assertThat(postIdsOf(second)).isEqualTo(written.reversed().subList(20, 40));
+		assertThat(postIdsOf(third)).isEqualTo(written.reversed().subList(40, 45));
+		assertThat(nextCursorOf(third)).isNull();
+	}
+
+	@Test
+	@DisplayName("글이 정확히 20개인 채널은 nextCursor가 null이다. 21개인 채널은 nextCursor가 20번째 글의 id이고 다음 페이지에 1개가 온다")
+	void decidesNextPageAtBoundary() throws Exception {
+		String twentyToken = tokenOf(signUp());
+		long twentyChannelId = openChannel(twentyToken);
+		writePosts(twentyToken, 20);
+		String twentyOneToken = tokenOf(signUp());
+		long twentyOneChannelId = openChannel(twentyOneToken);
+		List<Long> twentyOne = writePosts(twentyOneToken, 21);
+
+		String twenty = send("GET", "/channels/" + twentyChannelId + "/posts", null, null).body();
+		String first = send("GET", "/channels/" + twentyOneChannelId + "/posts", null, null).body();
+		String second = send("GET", "/channels/" + twentyOneChannelId + "/posts?cursor=" + nextCursorOf(first), null,
+				null).body();
+
+		assertThat(postIdsOf(twenty)).hasSize(20);
+		assertThat(nextCursorOf(twenty)).isNull();
+		assertThat(nextCursorOf(first)).isEqualTo(twentyOne.get(1).toString());
+		assertThat(postIdsOf(second)).containsExactly(twentyOne.getFirst());
+		assertThat(nextCursorOf(second)).isNull();
+	}
+
+	@Test
+	@DisplayName("채널 목록의 첫 페이지 마지막 글을 지운 뒤 그 id를 cursor로 보내도 다음 페이지가 빠짐없이 온다")
+	void pagesFromDeletedCursor() throws Exception {
+		String token = tokenOf(signUp());
+		long channelId = openChannel(token);
+		List<Long> written = writePosts(token, 25);
+		String first = send("GET", "/channels/" + channelId + "/posts", null, null).body();
+		String cursor = nextCursorOf(first);
+		assertThat(send("DELETE", "/posts/" + cursor, null, token).statusCode()).isEqualTo(204);
+
+		String second = send("GET", "/channels/" + channelId + "/posts?cursor=" + cursor, null, null).body();
+
+		assertThat(postIdsOf(second)).isEqualTo(written.reversed().subList(20, 25));
+		assertThat(nextCursorOf(second)).isNull();
+	}
+
+	@Test
+	@DisplayName("삭제된 글은 채널 목록에 없다. 글이 없는 채널은 200이고 빈 목록이다")
+	void listsChannelWithoutDeletedPosts() throws Exception {
+		String token = tokenOf(signUp());
+		long channelId = openChannel(token);
+		List<Long> written = writePosts(token, 3);
+		send("DELETE", "/posts/" + written.get(1), null, token);
+		long emptyChannelId = openChannel(tokenOf(signUp()));
+
+		String posts = send("GET", "/channels/" + channelId + "/posts", null, null).body();
+		HttpResponse<String> empty = send("GET", "/channels/" + emptyChannelId + "/posts", null, null);
+
+		assertThat(postIdsOf(posts)).containsExactly(written.get(2), written.get(0));
+		assertThat(empty.statusCode()).isEqualTo(200);
+		assertThat(empty.body()).isEqualTo("""
+			{"posts":[],"nextCursor":null}""");
+	}
+
+	@Test
+	@DisplayName("없는 채널의 글 목록은 토큰 없이도 404이고 ProblemDetail이다")
+	void rejectsMissingChannel() throws Exception {
+		HttpResponse<String> response = send("GET", "/channels/" + Long.MAX_VALUE + "/posts", null, null);
+
+		assertThat(response.statusCode()).isEqualTo(404);
+		assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+	}
+
+	private List<Long> writePosts(String token, int count) throws Exception {
+		List<Long> ids = new ArrayList<>();
+		for (int i = 0; i < count; i++) {
+			ids.add(idOf(send("POST", "/posts", """
+				{"title":"글 %d","body":"본문","price":0}""".formatted(i), token).body()));
+		}
+		return ids;
+	}
+
 	private static List<Long> postIdsOf(String body) {
 		return Pattern.compile("\"id\":(\\d+),").matcher(body).results().map(m -> Long.parseLong(m.group(1))).toList();
 	}

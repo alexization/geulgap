@@ -35,11 +35,20 @@ class PostService {
 		return PostResponse.of(post, canReadBody(post, memberId));
 	}
 
-	// 커서가 없는 첫 페이지는 커서가 가장 큰 수인 것으로 다뤄, 커서가 있을 때와 같은 쿼리를 쓴다.
 	@Transactional(readOnly = true)
 	PostListResponse list(Long cursor) {
 		return PostListResponse.of(posts.findByDeletedAtIsNullAndIdLessThanOrderByIdDesc(
-				cursor == null ? Long.MAX_VALUE : cursor, PostListResponse.QUERY_LIMIT));
+				cursorOrMax(cursor), PostListResponse.QUERY_LIMIT));
+	}
+
+	// 글이 없는 채널(빈 목록)과 없는 채널(404)을 가르려고 채널이 있는지 먼저 본다.
+	@Transactional(readOnly = true)
+	PostListResponse listByChannel(long channelId, Long cursor) {
+		if (!channels.existsById(channelId)) {
+			throw new ErrorResponseException(HttpStatus.NOT_FOUND);
+		}
+		return PostListResponse.of(posts.findByChannelIdAndDeletedAtIsNullAndIdLessThanOrderByIdDesc(
+				channelId, cursorOrMax(cursor), PostListResponse.QUERY_LIMIT));
 	}
 
 	@Transactional
@@ -63,6 +72,11 @@ class PostService {
 			throw new ErrorResponseException(HttpStatus.FORBIDDEN);
 		}
 		return post;
+	}
+
+	// 커서가 없는 첫 페이지는 커서가 가장 큰 수인 것으로 다뤄, 커서가 있을 때와 같은 쿼리를 쓴다.
+	private static long cursorOrMax(Long cursor) {
+		return cursor == null ? Long.MAX_VALUE : cursor;
 	}
 
 	// 이 요청이 본문을 볼 수 있는가를 정하는 유일한 곳. memberId는 토큰 없는 요청이면 null이다.

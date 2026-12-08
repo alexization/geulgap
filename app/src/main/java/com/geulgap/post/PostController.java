@@ -36,6 +36,12 @@ class PostController {
 		return postService.list(cursor);
 	}
 
+	// 경로가 /channels로 시작하지만 돌려주는 것이 글이라 여기 둔다.
+	@GetMapping("/channels/{id}/posts")
+	PostListResponse listByChannel(@PathVariable long id, @RequestParam(required = false) Long cursor) {
+		return postService.listByChannel(id, cursor);
+	}
+
 	@GetMapping("/posts/{id}")
 	PostResponse find(@CurrentMemberId Long memberId, @PathVariable long id) {
 		return postService.find(memberId, id);
