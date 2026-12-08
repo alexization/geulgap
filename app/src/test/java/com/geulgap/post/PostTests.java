@@ -10,7 +10,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -317,6 +322,233 @@ class PostTests {
 
 		assertThat(update.statusCode()).isEqualTo(404);
 		assertThat(delete.statusCode()).isEqualTo(404);
+	}
+
+	// 테스트는 차례로 돌아서 이 테스트가 만든 글의 id는 그 전의 어떤 글보다 크다. post를 비우지 않고 그 id 범위만 놓고 단언한다.
+	@Test
+	@DisplayName("T16 목록을 넘기는 사이에 새 글이 올라옴: 끝까지 넘겨 모은 내 글은 살아 있는 글이 id 내림차순으로 한 번씩만 있다")
+	void listsAllPostsWithoutDuplicatesWhileNewPostArrives() throws Exception {
+		String token = tokenOf(signUp());
+		openChannel(token);
+		List<Long> written = new ArrayList<>();
+		for (int i = 0; i < 45; i++) {
+			written.add(idOf(send("POST", "/posts", """
+				{"title":"글 %d","body":"본문","price":0}""".formatted(i), token).body()));
+		}
+		List<Long> deleted = List.of(written.get(3), written.get(24), written.get(25), written.get(44));
+		for (long id : deleted) {
+			send("DELETE", "/posts/" + id, null, token);
+		}
+		long smallestId = written.getFirst();
+
+		HttpResponse<String> first = send("GET", "/posts", null, null);
+		long newPostId = idOf(send("POST", "/posts", """
+			{"title":"사이에 올라온 글","body":"본문","price":0}""", token).body());
+		List<Long> seen = new ArrayList<>(postIdsOf(first.body()));
+		String cursor = nextCursorOf(first.body());
+		while (cursor != null) {
+			String page = send("GET", "/posts?cursor=" + cursor, null, null).body();
+			seen.addAll(postIdsOf(page));
+			cursor = nextCursorOf(page);
+		}
+
+		List<Long> alive = new ArrayList<>(written);
+		alive.removeAll(deleted);
+		assertThat(seen.stream().filter(id -> id >= smallestId).toList()).isEqualTo(alive.reversed());
+		assertThat(seen).doesNotContain(newPostId);
+	}
+
+	@Test
+	@DisplayName("토큰 없이 글 목록이 200이고, 한 줄에 id, channelId, title, price, createdAt만 있고 body가 없다. 유료 글도 제목과 가격이 보인다")
+	void listsPostsWithoutBody() throws Exception {
+		String token = tokenOf(signUp());
+		long channelId = openChannel(token);
+		String free = send("POST", "/posts", """
+			{"title":"무료 글","body":"무료 본문","price":0}""", token).body();
+		String paid = send("POST", "/posts", """
+			{"title":"유료 글","body":"유료 본문","price":1000}""", token).body();
+
+		HttpResponse<String> response = send("GET", "/posts", null, null);
+
+		assertThat(response.statusCode()).isEqualTo(200);
+		assertThat(response.body()).startsWith("""
+			{"posts":[{"id":%d,"channelId":%d,"title":"유료 글","price":1000,"createdAt":"%s"},\
+			{"id":%d,"channelId":%d,"title":"무료 글","price":0,"createdAt":"%s"},"""
+			.formatted(idOf(paid), channelId, createdAtOf(paid), idOf(free), channelId, createdAtOf(free)));
+		assertThat(response.body()).doesNotContain("\"body\"");
+	}
+
+	@Test
+	@DisplayName("cursor=abc는 400이고 ProblemDetail이다. cursor=0은 200이고 빈 목록이다")
+	void handlesInvalidAndZeroCursor() throws Exception {
+		HttpResponse<String> invalid = send("GET", "/posts?cursor=abc", null, null);
+		HttpResponse<String> zero = send("GET", "/posts?cursor=0", null, null);
+
+		assertThat(invalid.statusCode()).isEqualTo(400);
+		assertThat(invalid.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+		assertThat(zero.statusCode()).isEqualTo(200);
+		assertThat(zero.body()).isEqualTo("""
+			{"posts":[],"nextCursor":null}""");
+	}
+
+	@Test
+	@DisplayName("채널에 글 45개를 쓰면 채널 목록이 20개, 20개, 5개로 넘어가고 마지막 nextCursor가 null이다. 다른 채널의 글은 섞이지 않는다")
+	void pagesChannelPosts() throws Exception {
+		String token = tokenOf(signUp());
+		long channelId = openChannel(token);
+		String otherToken = tokenOf(signUp());
+		openChannel(otherToken);
+		List<Long> written = new ArrayList<>(writePosts(token, 30));
+		writePosts(otherToken, 1);
+		written.addAll(writePosts(token, 15));
+
+		String first = send("GET", "/channels/" + channelId + "/posts", null, null).body();
+		String second = send("GET", "/channels/" + channelId + "/posts?cursor=" + nextCursorOf(first), null, null).body();
+		String third = send("GET", "/channels/" + channelId + "/posts?cursor=" + nextCursorOf(second), null, null).body();
+
+		assertThat(postIdsOf(first)).isEqualTo(written.reversed().subList(0, 20));
+		assertThat(postIdsOf(second)).isEqualTo(written.reversed().subList(20, 40));
+		assertThat(postIdsOf(third)).isEqualTo(written.reversed().subList(40, 45));
+		assertThat(nextCursorOf(third)).isNull();
+	}
+
+	@Test
+	@DisplayName("글이 정확히 20개인 채널은 nextCursor가 null이다. 21개인 채널은 nextCursor가 20번째 글의 id이고 다음 페이지에 1개가 온다")
+	void decidesNextPageAtBoundary() throws Exception {
+		String twentyToken = tokenOf(signUp());
+		long twentyChannelId = openChannel(twentyToken);
+		writePosts(twentyToken, 20);
+		String twentyOneToken = tokenOf(signUp());
+		long twentyOneChannelId = openChannel(twentyOneToken);
+		List<Long> twentyOne = writePosts(twentyOneToken, 21);
+
+		String twenty = send("GET", "/channels/" + twentyChannelId + "/posts", null, null).body();
+		String first = send("GET", "/channels/" + twentyOneChannelId + "/posts", null, null).body();
+		String second = send("GET", "/channels/" + twentyOneChannelId + "/posts?cursor=" + nextCursorOf(first), null,
+				null).body();
+
+		assertThat(postIdsOf(twenty)).hasSize(20);
+		assertThat(nextCursorOf(twenty)).isNull();
+		assertThat(nextCursorOf(first)).isEqualTo(twentyOne.get(1).toString());
+		assertThat(postIdsOf(second)).containsExactly(twentyOne.getFirst());
+		assertThat(nextCursorOf(second)).isNull();
+	}
+
+	@Test
+	@DisplayName("채널 목록의 첫 페이지 마지막 글을 지운 뒤 그 id를 cursor로 보내도 다음 페이지가 빠짐없이 온다")
+	void pagesFromDeletedCursor() throws Exception {
+		String token = tokenOf(signUp());
+		long channelId = openChannel(token);
+		List<Long> written = writePosts(token, 25);
+		String first = send("GET", "/channels/" + channelId + "/posts", null, null).body();
+		String cursor = nextCursorOf(first);
+		assertThat(send("DELETE", "/posts/" + cursor, null, token).statusCode()).isEqualTo(204);
+
+		String second = send("GET", "/channels/" + channelId + "/posts?cursor=" + cursor, null, null).body();
+
+		assertThat(postIdsOf(second)).isEqualTo(written.reversed().subList(20, 25));
+		assertThat(nextCursorOf(second)).isNull();
+	}
+
+	@Test
+	@DisplayName("삭제된 글은 채널 목록에 없다. 글이 없는 채널은 200이고 빈 목록이다")
+	void listsChannelWithoutDeletedPosts() throws Exception {
+		String token = tokenOf(signUp());
+		long channelId = openChannel(token);
+		List<Long> written = writePosts(token, 3);
+		send("DELETE", "/posts/" + written.get(1), null, token);
+		long emptyChannelId = openChannel(tokenOf(signUp()));
+
+		String posts = send("GET", "/channels/" + channelId + "/posts", null, null).body();
+		HttpResponse<String> empty = send("GET", "/channels/" + emptyChannelId + "/posts", null, null);
+
+		assertThat(postIdsOf(posts)).containsExactly(written.get(2), written.get(0));
+		assertThat(empty.statusCode()).isEqualTo(200);
+		assertThat(empty.body()).isEqualTo("""
+			{"posts":[],"nextCursor":null}""");
+	}
+
+	@Test
+	@DisplayName("없는 채널의 글 목록은 토큰 없이도 404이고 ProblemDetail이다")
+	void rejectsMissingChannel() throws Exception {
+		HttpResponse<String> response = send("GET", "/channels/" + Long.MAX_VALUE + "/posts", null, null);
+
+		assertThat(response.statusCode()).isEqualTo(404);
+		assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+	}
+
+	// 결정 기록 0001의 재료. OFFSET은 이 테스트 안에서만 쓴다. 같은 시나리오에서 keyset(채널 목록 API)도 같이 넘겨 본다.
+	@Test
+	@DisplayName("OFFSET으로 넘기면 사이에 올라온 새 글 때문에 같은 글이 두 번 나온다. keyset은 같은 시나리오에서 중복이 없다")
+	void offsetRepeatsPostWhenNewPostArrives() throws Exception {
+		String token = tokenOf(signUp());
+		long channelId = openChannel(token);
+		writePosts(token, 40);
+		String offsetSql = "select id from post where channel_id = ? and deleted_at is null order by id desc limit 20 offset ?";
+
+		List<Long> offsetFirst = jdbc.queryForList(offsetSql, Long.class, channelId, 0);
+		String keysetFirst = send("GET", "/channels/" + channelId + "/posts", null, null).body();
+		writePosts(token, 1);
+		List<Long> offsetSecond = jdbc.queryForList(offsetSql, Long.class, channelId, 20);
+		String keysetSecond = send("GET", "/channels/" + channelId + "/posts?cursor=" + nextCursorOf(keysetFirst), null,
+				null).body();
+
+		assertThat(offsetSecond.getFirst()).isEqualTo(offsetFirst.getLast());
+		assertThat(offsetSecond.stream().filter(offsetFirst::contains)).hasSize(1);
+		assertThat(postIdsOf(keysetSecond)).hasSize(20);
+		assertThat(postIdsOf(keysetSecond).stream().filter(postIdsOf(keysetFirst)::contains)).isEmpty();
+	}
+
+	// 결정 기록 0001의 재료. 찍은 EXPLAIN 출력은 테스트 결과의 표준 출력에 남는다.
+	@Test
+	@DisplayName("두 목록 쿼리는 정렬 작업 없이 인덱스 순서대로 읽는다")
+	void listQueriesReadInIndexOrder() throws Exception {
+		List<Long> channelIds = new ArrayList<>();
+		for (int i = 0; i < 5; i++) {
+			channelIds.add(openChannel(tokenOf(signUp())));
+		}
+		List<Object[]> rows = new ArrayList<>();
+		LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+		for (int i = 0; i < 5_000; i++) {
+			rows.add(new Object[] { channelIds.get(i % 5), "글 " + i, "본문", 0, now, (i / 5) % 10 == 0 ? now : null });
+		}
+		jdbc.batchUpdate(
+				"insert into post (channel_id, title, body, price, created_at, deleted_at) values (?, ?, ?, ?, ?, ?)",
+				rows);
+		jdbc.execute("analyze table post");
+		// Hibernate가 내는 목록 SQL을 로그에서 옮겨 적었다. 리포지토리의 목록 쿼리를 바꾸면 여기도 손으로 맞춘다.
+		String select = "select p1_0.id,p1_0.body,p1_0.channel_id,p1_0.created_at,p1_0.deleted_at,p1_0.price,p1_0.title from post p1_0 where ";
+		List<Map<String, Object>> all = jdbc.queryForList(
+				"explain " + select + "p1_0.deleted_at is null and p1_0.id<? order by p1_0.id desc limit ?",
+				Long.MAX_VALUE, 21);
+		List<Map<String, Object>> byChannel = jdbc.queryForList("explain " + select
+				+ "p1_0.channel_id=? and p1_0.deleted_at is null and p1_0.id<? order by p1_0.id desc limit ?",
+				channelIds.getFirst(), Long.MAX_VALUE, 21);
+
+		System.out.println("EXPLAIN 전체 글 목록: " + all);
+		System.out.println("EXPLAIN 채널의 글 목록: " + byChannel);
+		assertThat(all).extracting(row -> String.valueOf(row.get("Extra"))).noneMatch(e -> e.contains("Using filesort"));
+		assertThat(byChannel).extracting(row -> String.valueOf(row.get("Extra")))
+			.noneMatch(e -> e.contains("Using filesort"));
+	}
+
+	private List<Long> writePosts(String token, int count) throws Exception {
+		List<Long> ids = new ArrayList<>();
+		for (int i = 0; i < count; i++) {
+			ids.add(idOf(send("POST", "/posts", """
+				{"title":"글 %d","body":"본문","price":0}""".formatted(i), token).body()));
+		}
+		return ids;
+	}
+
+	private static List<Long> postIdsOf(String body) {
+		return Pattern.compile("\"id\":(\\d+),").matcher(body).results().map(m -> Long.parseLong(m.group(1))).toList();
+	}
+
+	private static String nextCursorOf(String body) {
+		Matcher matcher = Pattern.compile("\"nextCursor\":(\\d+|null)}$").matcher(body);
+		assertThat(matcher.find()).as("목록 응답이 아님: %s", body).isTrue();
+		return matcher.group(1).equals("null") ? null : matcher.group(1);
 	}
 
 	private long openChannel(String token) throws Exception {
