@@ -21,7 +21,7 @@ class SecurityConfig {
 			.authorizeHttpRequests((authorize) -> authorize
 				// 처리 안 된 예외가 /error로 넘어갈 때 막히면 500이 인증 거절로 바뀌어 나간다. 직접 부르는 /error는 그대로 잠긴다.
 				.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
-				.requestMatchers(HttpMethod.POST, "/members").permitAll()
+				.requestMatchers(HttpMethod.POST, "/members", "/auth/login").permitAll()
 				.requestMatchers("/actuator/health", "/v3/api-docs/**", "/swagger-ui/**").permitAll()
 				.anyRequest().authenticated());
 		return http.build();

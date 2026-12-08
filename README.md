@@ -5,9 +5,11 @@
 ## 실행
 
 ```sh
-cp .env.example .env   # MYSQL_PASSWORD를 바꾼다
+cp .env.example .env   # MYSQL_PASSWORD와 JWT_SECRET을 바꾼다
 docker compose up --build
 ```
+
+`JWT_SECRET`은 토큰 서명 키다. UTF-8로 32바이트 이상이어야 app이 뜨고, `openssl rand -base64 32`로 만들 수 있다.
 
 - 상태 확인: http://localhost:8080/actuator/health
 - API 문서: http://localhost:8080/swagger-ui.html

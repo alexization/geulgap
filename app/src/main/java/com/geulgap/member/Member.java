@@ -44,4 +44,8 @@ public class Member {
 		return nickname;
 	}
 
+	public String getPasswordHash() {
+		return passwordHash;
+	}
+
 }
