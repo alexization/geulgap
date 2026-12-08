@@ -22,7 +22,7 @@
 
 ## 기록
 
-- 문서, PR, 결정 기록은 한국어로 쓴다. 커밋 메시지는 영어 Conventional Commits다.
+- 문서, PR, 결정 기록은 한국어로 쓴다. 커밋 메시지는 Conventional Commits 형식이고, 타입(`feat`, `fix`, `refactor` 등)만 영어로 두고 제목과 본문은 한국어로 쓴다.
 - 수치와 결과는 실제로 돌려서 나온 것만 적는다.
 - PR 본문은 리뷰어가 읽는 글이다. `.github/pull_request_template.md`의 네 칸을 채우고, 리뷰 포인트에는 먼저 볼 파일과 판단이 갈릴 수 있는 결정을 적는다.
 
