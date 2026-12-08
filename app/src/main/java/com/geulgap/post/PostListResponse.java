@@ -20,7 +20,7 @@ record PostListResponse(
 	// 목록 쿼리는 이만큼 읽는다. 하나 더 왔으면 다음 페이지가 있고, of가 그 하나를 버린다.
 	static final Limit QUERY_LIMIT = Limit.of(PAGE_SIZE + 1);
 
-	// QUERY_LIMIT으로 읽은 글을 받는다. 채널을 읽으므로 트랜잭션 안에서 부른다.
+	// QUERY_LIMIT으로 채널과 함께 읽은 글을 받는다.
 	static PostListResponse of(List<Post> rows) {
 		boolean hasNext = rows.size() > PAGE_SIZE;
 		List<Post> page = hasNext ? rows.subList(0, PAGE_SIZE) : rows;
@@ -36,6 +36,9 @@ record PostListResponse(
 		@Schema(description = "글이 속한 채널의 id")
 		Long channelId,
 
+		@Schema(description = "글이 속한 채널의 이름. 조회 시점의 이름이다")
+		String channelName,
+
 		@Schema(description = "제목")
 		String title,
 
@@ -45,10 +48,10 @@ record PostListResponse(
 		@Schema(description = "작성 시각(UTC)")
 		Instant createdAt) {
 
-		// 채널 프록시가 id를 이미 들고 있어 채널 쿼리가 나가지 않는다.
+		// 채널은 목록 쿼리가 fetch join으로 같이 읽어 두어 getName()이 쿼리를 내지 않는다.
 		static PostListItem of(Post post) {
-			return new PostListItem(post.getId(), post.getChannel().getId(), post.getTitle(), post.getPrice(),
-					post.getCreatedAt());
+			return new PostListItem(post.getId(), post.getChannel().getId(), post.getChannel().getName(),
+					post.getTitle(), post.getPrice(), post.getCreatedAt());
 		}
 
 	}
