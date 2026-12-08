@@ -8,6 +8,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.UUID;
 
 import org.junit.jupiter.api.DisplayName;
@@ -181,6 +183,140 @@ class PostTests {
 			{"title":"토큰 없음","body":"본문","price":0}""", null);
 
 		assertThat(response.statusCode()).isEqualTo(401);
+	}
+
+	@Test
+	@DisplayName("창작자가 제목, 본문, 가격을 고치면 200이고 상세에 반영된다")
+	void updatesPost() throws Exception {
+		String token = tokenOf(signUp());
+		long channelId = openChannel(token);
+		String written = send("POST", "/posts", """
+			{"title":"처음 제목","body":"처음 본문","price":500}""", token).body();
+		long postId = idOf(written);
+		String updated = """
+			{"id":%d,"channelId":%d,"title":"고친 제목","price":1000,"body":"고친 본문","createdAt":"%s"}"""
+			.formatted(postId, channelId, createdAtOf(written));
+
+		HttpResponse<String> response = send("PUT", "/posts/" + postId, """
+			{"title":"고친 제목","body":"고친 본문","price":1000}""", token);
+
+		assertThat(response.statusCode()).isEqualTo(200);
+		assertThat(response.body()).isEqualTo(updated);
+		assertThat(send("GET", "/posts/" + postId, null, token).body()).isEqualTo(updated);
+	}
+
+	@Test
+	@DisplayName("글을 지우면 204이고, post 줄은 남아 있으며 deleted_at이 채워진다")
+	void deletesPost() throws Exception {
+		String token = tokenOf(signUp());
+		openChannel(token);
+		long postId = idOf(send("POST", "/posts", """
+			{"title":"지울 글","body":"본문","price":0}""", token).body());
+		Instant before = Instant.now();
+
+		HttpResponse<String> response = send("DELETE", "/posts/" + postId, null, token);
+
+		assertThat(response.statusCode()).isEqualTo(204);
+		assertThat(response.body()).isEmpty();
+		// 시각은 UTC로 저장된다.
+		Instant deletedAt = jdbc.queryForObject("select deleted_at from post where id = ?", LocalDateTime.class, postId)
+			.toInstant(ZoneOffset.UTC);
+		assertThat(deletedAt).isBetween(before.minusSeconds(1), Instant.now());
+	}
+
+	@Test
+	@DisplayName("유료 글을 무료로 고치면 토큰 없는 요청도 본문을 보고, 무료 글을 유료로 고치면 토큰 없는 요청에 body가 null이다")
+	void changesBodyVisibilityWithPrice() throws Exception {
+		String token = tokenOf(signUp());
+		openChannel(token);
+		long paidId = idOf(send("POST", "/posts", """
+			{"title":"유료 글","body":"유료 본문","price":1000}""", token).body());
+		long freeId = idOf(send("POST", "/posts", """
+			{"title":"무료 글","body":"무료 본문","price":0}""", token).body());
+
+		send("PUT", "/posts/" + paidId, """
+			{"title":"유료 글","body":"유료 본문","price":0}""", token);
+		send("PUT", "/posts/" + freeId, """
+			{"title":"무료 글","body":"무료 본문","price":500}""", token);
+
+		assertThat(send("GET", "/posts/" + paidId, null, null).body()).contains("\"body\":\"유료 본문\"");
+		assertThat(send("GET", "/posts/" + freeId, null, null).body()).contains("\"price\":500,", "\"body\":null");
+	}
+
+	@Test
+	@DisplayName("남의 글 수정과 삭제는 403이고 글은 그대로다")
+	void rejectsUpdateAndDeleteByOthers() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		openChannel(creatorToken);
+		String written = send("POST", "/posts", """
+			{"title":"내 글","body":"내 본문","price":0}""", creatorToken).body();
+		long postId = idOf(written);
+		// 남도 채널을 가진 창작자다. 채널이 있어도 남의 글은 못 고친다.
+		String otherToken = tokenOf(signUp());
+		openChannel(otherToken);
+
+		HttpResponse<String> update = send("PUT", "/posts/" + postId, """
+			{"title":"남이 고침","body":"남의 본문","price":0}""", otherToken);
+		HttpResponse<String> delete = send("DELETE", "/posts/" + postId, null, otherToken);
+
+		assertThat(update.statusCode()).isEqualTo(403);
+		assertThat(update.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+		assertThat(delete.statusCode()).isEqualTo(403);
+		assertThat(delete.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+		assertThat(send("GET", "/posts/" + postId, null, null).body()).isEqualTo(written);
+	}
+
+	@Test
+	@DisplayName("수정 요청의 입력 오류는 400이고 글은 그대로다. 없는 글이어도 입력 오류가 먼저다")
+	void rejectsInvalidUpdate() throws Exception {
+		String token = tokenOf(signUp());
+		openChannel(token);
+		String written = send("POST", "/posts", """
+			{"title":"제목","body":"본문","price":500}""", token).body();
+		String invalid = """
+			{"title":"제목","body":"본문","price":150}""";
+
+		HttpResponse<String> response = send("PUT", "/posts/" + idOf(written), invalid, token);
+		HttpResponse<String> unknown = send("PUT", "/posts/" + Long.MAX_VALUE, invalid, token);
+
+		assertThat(response.statusCode()).isEqualTo(400);
+		assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+		assertThat(unknown.statusCode()).isEqualTo(400);
+		assertThat(send("GET", "/posts/" + idOf(written), null, token).body()).isEqualTo(written);
+	}
+
+	@Test
+	@DisplayName("삭제된 글의 상세(창작자 포함), 수정, 다시 삭제는 전부 404다. 남이 해도 404다")
+	void treatsDeletedPostAsMissing() throws Exception {
+		String token = tokenOf(signUp());
+		openChannel(token);
+		long postId = idOf(send("POST", "/posts", """
+			{"title":"지울 글","body":"본문","price":0}""", token).body());
+		send("DELETE", "/posts/" + postId, null, token);
+		String update = """
+			{"title":"고친 제목","body":"고친 본문","price":0}""";
+		String otherToken = tokenOf(signUp());
+
+		assertThat(send("GET", "/posts/" + postId, null, null).statusCode()).isEqualTo(404);
+		assertThat(send("GET", "/posts/" + postId, null, token).statusCode()).isEqualTo(404);
+		assertThat(send("PUT", "/posts/" + postId, update, token).statusCode()).isEqualTo(404);
+		assertThat(send("DELETE", "/posts/" + postId, null, token).statusCode()).isEqualTo(404);
+		assertThat(send("PUT", "/posts/" + postId, update, otherToken).statusCode()).isEqualTo(404);
+		assertThat(send("DELETE", "/posts/" + postId, null, otherToken).statusCode()).isEqualTo(404);
+	}
+
+	@Test
+	@DisplayName("없는 글의 수정과 삭제는 404다")
+	void returnsNotFoundForUnknownPostUpdateAndDelete() throws Exception {
+		String token = tokenOf(signUp());
+		openChannel(token);
+
+		HttpResponse<String> update = send("PUT", "/posts/" + Long.MAX_VALUE, """
+			{"title":"제목","body":"본문","price":0}""", token);
+		HttpResponse<String> delete = send("DELETE", "/posts/" + Long.MAX_VALUE, null, token);
+
+		assertThat(update.statusCode()).isEqualTo(404);
+		assertThat(delete.statusCode()).isEqualTo(404);
 	}
 
 	private long openChannel(String token) throws Exception {

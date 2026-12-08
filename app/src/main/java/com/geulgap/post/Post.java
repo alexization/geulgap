@@ -47,6 +47,16 @@ class Post {
 		this.createdAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
 	}
 
+	void update(String title, String body, long price) {
+		this.title = title;
+		this.body = body;
+		this.price = price;
+	}
+
+	void delete() {
+		this.deletedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+	}
+
 	Long getId() {
 		return id;
 	}
