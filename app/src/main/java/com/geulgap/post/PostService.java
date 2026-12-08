@@ -37,7 +37,7 @@ class PostService {
 
 	@Transactional(readOnly = true)
 	PostListResponse list(Long cursor) {
-		return PostListResponse.of(posts.findByDeletedAtIsNullAndIdLessThanOrderByIdDesc(
+		return PostListResponse.of(posts.findPage(
 				cursorOrMax(cursor), PostListResponse.QUERY_LIMIT));
 	}
 
@@ -47,7 +47,7 @@ class PostService {
 		if (!channels.existsById(channelId)) {
 			throw new ErrorResponseException(HttpStatus.NOT_FOUND);
 		}
-		return PostListResponse.of(posts.findByChannelIdAndDeletedAtIsNullAndIdLessThanOrderByIdDesc(
+		return PostListResponse.of(posts.findPageByChannel(
 				channelId, cursorOrMax(cursor), PostListResponse.QUERY_LIMIT));
 	}
 
