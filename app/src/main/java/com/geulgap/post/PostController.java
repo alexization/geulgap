@@ -7,6 +7,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -27,6 +28,12 @@ class PostController {
 	@ResponseStatus(HttpStatus.CREATED)
 	PostResponse write(@CurrentMemberId Long memberId, @Valid @RequestBody PostRequest request) {
 		return postService.write(memberId, request.title(), request.body(), request.price());
+	}
+
+	// 숫자가 아닌 cursor는 타입 변환에 실패해 400이 된다.
+	@GetMapping("/posts")
+	PostListResponse list(@RequestParam(required = false) Long cursor) {
+		return postService.list(cursor);
 	}
 
 	@GetMapping("/posts/{id}")

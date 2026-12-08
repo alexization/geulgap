@@ -35,6 +35,13 @@ class PostService {
 		return PostResponse.of(post, canReadBody(post, memberId));
 	}
 
+	// 커서가 없는 첫 페이지는 커서가 가장 큰 수인 것으로 다뤄, 커서가 있을 때와 같은 쿼리를 쓴다.
+	@Transactional(readOnly = true)
+	PostListResponse list(Long cursor) {
+		return PostListResponse.of(posts.findByDeletedAtIsNullAndIdLessThanOrderByIdDesc(
+				cursor == null ? Long.MAX_VALUE : cursor, PostListResponse.QUERY_LIMIT));
+	}
+
 	@Transactional
 	PostResponse update(long memberId, long id, String title, String body, long price) {
 		Post post = findOwn(memberId, id);

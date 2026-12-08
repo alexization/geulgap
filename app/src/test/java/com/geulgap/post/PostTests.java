@@ -10,7 +10,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -317,6 +321,83 @@ class PostTests {
 
 		assertThat(update.statusCode()).isEqualTo(404);
 		assertThat(delete.statusCode()).isEqualTo(404);
+	}
+
+	// 테스트는 차례로 돌아서 이 테스트가 만든 글의 id는 그 전의 어떤 글보다 크다. post를 비우지 않고 그 id 범위만 놓고 단언한다.
+	@Test
+	@DisplayName("T16 목록을 넘기는 사이에 새 글이 올라옴: 끝까지 넘겨 모은 내 글은 살아 있는 글이 id 내림차순으로 한 번씩만 있다")
+	void listsAllPostsWithoutDuplicatesWhileNewPostArrives() throws Exception {
+		String token = tokenOf(signUp());
+		openChannel(token);
+		List<Long> written = new ArrayList<>();
+		for (int i = 0; i < 45; i++) {
+			written.add(idOf(send("POST", "/posts", """
+				{"title":"글 %d","body":"본문","price":0}""".formatted(i), token).body()));
+		}
+		List<Long> deleted = List.of(written.get(3), written.get(24), written.get(25), written.get(44));
+		for (long id : deleted) {
+			send("DELETE", "/posts/" + id, null, token);
+		}
+		long smallestId = written.getFirst();
+
+		HttpResponse<String> first = send("GET", "/posts", null, null);
+		long newPostId = idOf(send("POST", "/posts", """
+			{"title":"사이에 올라온 글","body":"본문","price":0}""", token).body());
+		List<Long> seen = new ArrayList<>(postIdsOf(first.body()));
+		String cursor = nextCursorOf(first.body());
+		while (cursor != null) {
+			String page = send("GET", "/posts?cursor=" + cursor, null, null).body();
+			seen.addAll(postIdsOf(page));
+			cursor = nextCursorOf(page);
+		}
+
+		List<Long> alive = new ArrayList<>(written);
+		alive.removeAll(deleted);
+		assertThat(seen.stream().filter(id -> id >= smallestId).toList()).isEqualTo(alive.reversed());
+		assertThat(seen).doesNotContain(newPostId);
+	}
+
+	@Test
+	@DisplayName("토큰 없이 글 목록이 200이고, 한 줄에 id, channelId, title, price, createdAt만 있고 body가 없다. 유료 글도 제목과 가격이 보인다")
+	void listsPostsWithoutBody() throws Exception {
+		String token = tokenOf(signUp());
+		long channelId = openChannel(token);
+		String free = send("POST", "/posts", """
+			{"title":"무료 글","body":"무료 본문","price":0}""", token).body();
+		String paid = send("POST", "/posts", """
+			{"title":"유료 글","body":"유료 본문","price":1000}""", token).body();
+
+		HttpResponse<String> response = send("GET", "/posts", null, null);
+
+		assertThat(response.statusCode()).isEqualTo(200);
+		assertThat(response.body()).startsWith("""
+			{"posts":[{"id":%d,"channelId":%d,"title":"유료 글","price":1000,"createdAt":"%s"},\
+			{"id":%d,"channelId":%d,"title":"무료 글","price":0,"createdAt":"%s"},"""
+			.formatted(idOf(paid), channelId, createdAtOf(paid), idOf(free), channelId, createdAtOf(free)));
+		assertThat(response.body()).doesNotContain("\"body\"");
+	}
+
+	@Test
+	@DisplayName("cursor=abc는 400이고 ProblemDetail이다. cursor=0은 200이고 빈 목록이다")
+	void handlesInvalidAndZeroCursor() throws Exception {
+		HttpResponse<String> invalid = send("GET", "/posts?cursor=abc", null, null);
+		HttpResponse<String> zero = send("GET", "/posts?cursor=0", null, null);
+
+		assertThat(invalid.statusCode()).isEqualTo(400);
+		assertThat(invalid.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+		assertThat(zero.statusCode()).isEqualTo(200);
+		assertThat(zero.body()).isEqualTo("""
+			{"posts":[],"nextCursor":null}""");
+	}
+
+	private static List<Long> postIdsOf(String body) {
+		return Pattern.compile("\"id\":(\\d+),").matcher(body).results().map(m -> Long.parseLong(m.group(1))).toList();
+	}
+
+	private static String nextCursorOf(String body) {
+		Matcher matcher = Pattern.compile("\"nextCursor\":(\\d+|null)}$").matcher(body);
+		assertThat(matcher.find()).as("목록 응답이 아님: %s", body).isTrue();
+		return matcher.group(1).equals("null") ? null : matcher.group(1);
 	}
 
 	private long openChannel(String token) throws Exception {
