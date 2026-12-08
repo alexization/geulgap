@@ -1,0 +1,43 @@
+package com.geulgap.post;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.ErrorResponseException;
+
+import com.geulgap.channel.Channel;
+import com.geulgap.channel.ChannelRepository;
+
+@Service
+class PostService {
+
+	private final PostRepository posts;
+
+	private final ChannelRepository channels;
+
+	PostService(PostRepository posts, ChannelRepository channels) {
+		this.posts = posts;
+		this.channels = channels;
+	}
+
+	@Transactional
+	PostResponse write(long memberId, String title, String body, long price) {
+		Channel channel = channels.findByCreatorId(memberId)
+			.orElseThrow(() -> new ErrorResponseException(HttpStatus.FORBIDDEN));
+		return PostResponse.of(posts.save(new Post(channel, title, body, price)), true);
+	}
+
+	// open-in-view가 꺼져 있어 글의 채널은 이 트랜잭션 안에서만 읽힌다. 본문을 가릴지 여기서 정해 돌려준다.
+	@Transactional(readOnly = true)
+	PostResponse find(Long memberId, long id) {
+		Post post = posts.findByIdAndDeletedAtIsNull(id)
+			.orElseThrow(() -> new ErrorResponseException(HttpStatus.NOT_FOUND));
+		return PostResponse.of(post, canReadBody(post, memberId));
+	}
+
+	// 이 요청이 본문을 볼 수 있는가를 정하는 유일한 곳. memberId는 토큰 없는 요청이면 null이다.
+	private boolean canReadBody(Post post, Long memberId) {
+		return post.getPrice() == 0 || post.getChannel().getCreatorId().equals(memberId);
+	}
+
+}
