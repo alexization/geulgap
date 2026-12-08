@@ -12,6 +12,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -474,6 +475,61 @@ class PostTests {
 
 		assertThat(response.statusCode()).isEqualTo(404);
 		assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+	}
+
+	// 결정 기록 0001의 재료. OFFSET은 이 테스트 안에서만 쓴다. 같은 시나리오에서 keyset(채널 목록 API)도 같이 넘겨 본다.
+	@Test
+	@DisplayName("OFFSET으로 넘기면 사이에 올라온 새 글 때문에 같은 글이 두 번 나온다. keyset은 같은 시나리오에서 중복이 없다")
+	void offsetRepeatsPostWhenNewPostArrives() throws Exception {
+		String token = tokenOf(signUp());
+		long channelId = openChannel(token);
+		writePosts(token, 40);
+		String offsetSql = "select id from post where channel_id = ? and deleted_at is null order by id desc limit 20 offset ?";
+
+		List<Long> offsetFirst = jdbc.queryForList(offsetSql, Long.class, channelId, 0);
+		String keysetFirst = send("GET", "/channels/" + channelId + "/posts", null, null).body();
+		writePosts(token, 1);
+		List<Long> offsetSecond = jdbc.queryForList(offsetSql, Long.class, channelId, 20);
+		String keysetSecond = send("GET", "/channels/" + channelId + "/posts?cursor=" + nextCursorOf(keysetFirst), null,
+				null).body();
+
+		assertThat(offsetSecond.getFirst()).isEqualTo(offsetFirst.getLast());
+		assertThat(offsetSecond.stream().filter(offsetFirst::contains)).hasSize(1);
+		assertThat(postIdsOf(keysetSecond)).hasSize(20);
+		assertThat(postIdsOf(keysetSecond).stream().filter(postIdsOf(keysetFirst)::contains)).isEmpty();
+	}
+
+	// 결정 기록 0001의 재료. 찍은 EXPLAIN 출력은 테스트 결과의 표준 출력에 남는다.
+	@Test
+	@DisplayName("두 목록 쿼리는 정렬 작업 없이 인덱스 순서대로 읽는다")
+	void listQueriesReadInIndexOrder() throws Exception {
+		List<Long> channelIds = new ArrayList<>();
+		for (int i = 0; i < 5; i++) {
+			channelIds.add(openChannel(tokenOf(signUp())));
+		}
+		List<Object[]> rows = new ArrayList<>();
+		LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+		for (int i = 0; i < 5_000; i++) {
+			rows.add(new Object[] { channelIds.get(i % 5), "글 " + i, "본문", 0, now, (i / 5) % 10 == 0 ? now : null });
+		}
+		jdbc.batchUpdate(
+				"insert into post (channel_id, title, body, price, created_at, deleted_at) values (?, ?, ?, ?, ?, ?)",
+				rows);
+		jdbc.execute("analyze table post");
+		// Hibernate가 내는 목록 SQL을 로그에서 옮겨 적었다. 리포지토리의 목록 쿼리를 바꾸면 여기도 손으로 맞춘다.
+		String select = "select p1_0.id,p1_0.body,p1_0.channel_id,p1_0.created_at,p1_0.deleted_at,p1_0.price,p1_0.title from post p1_0 where ";
+		List<Map<String, Object>> all = jdbc.queryForList(
+				"explain " + select + "p1_0.deleted_at is null and p1_0.id<? order by p1_0.id desc limit ?",
+				Long.MAX_VALUE, 21);
+		List<Map<String, Object>> byChannel = jdbc.queryForList("explain " + select
+				+ "p1_0.channel_id=? and p1_0.deleted_at is null and p1_0.id<? order by p1_0.id desc limit ?",
+				channelIds.getFirst(), Long.MAX_VALUE, 21);
+
+		System.out.println("EXPLAIN 전체 글 목록: " + all);
+		System.out.println("EXPLAIN 채널의 글 목록: " + byChannel);
+		assertThat(all).extracting(row -> String.valueOf(row.get("Extra"))).noneMatch(e -> e.contains("Using filesort"));
+		assertThat(byChannel).extracting(row -> String.valueOf(row.get("Extra")))
+			.noneMatch(e -> e.contains("Using filesort"));
 	}
 
 	private List<Long> writePosts(String token, int count) throws Exception {
