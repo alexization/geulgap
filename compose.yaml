@@ -22,6 +22,7 @@ services:
     environment:
       MYSQL_HOST: mysql
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?.env에 JWT_SECRET을 넣는다(.env.example 참고)}
     ports:
       - "8080:8080"
     depends_on:
