@@ -5,10 +5,13 @@ import java.nio.charset.StandardCharsets;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.ErrorResponseException;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+
+import com.geulgap.auth.CurrentMemberId;
 
 import jakarta.validation.Valid;
 
@@ -37,6 +40,14 @@ class MemberController {
 		catch (DataIntegrityViolationException ex) {
 			throw new ErrorResponseException(HttpStatus.CONFLICT, ex);
 		}
+	}
+
+	@GetMapping("/members/me")
+	MemberResponse me(@CurrentMemberId Long memberId) {
+		// 서명이 맞는 토큰의 회원이 없을 수 있다(DB를 비우고 같은 키를 쓸 때). 그 토큰은 쓸 수 없으니 401이다.
+		return memberService.find(memberId)
+			.map(MemberResponse::from)
+			.orElseThrow(() -> new ErrorResponseException(HttpStatus.UNAUTHORIZED));
 	}
 
 }

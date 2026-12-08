@@ -1,6 +1,7 @@
 package com.geulgap.member;
 
 import java.util.Locale;
+import java.util.Optional;
 
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -31,6 +32,11 @@ class MemberService {
 				new Member(email.toLowerCase(Locale.ROOT), passwordEncoder.encode(password), nickname));
 		memberPoints.save(new MemberPoint(member.getId()));
 		return member;
+	}
+
+	@Transactional(readOnly = true)
+	Optional<Member> find(long id) {
+		return members.findById(id);
 	}
 
 }
