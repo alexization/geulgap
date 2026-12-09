@@ -9,7 +9,7 @@ import com.geulgap.channel.Channel;
 import com.geulgap.channel.ChannelRepository;
 
 @Service
-class PostService {
+public class PostService {
 
 	private final PostRepository posts;
 
@@ -33,6 +33,14 @@ class PostService {
 		Post post = posts.findByIdAndDeletedAtIsNull(id)
 			.orElseThrow(() -> new ErrorResponseException(HttpStatus.NOT_FOUND));
 		return PostResponse.of(post, canReadBody(post, memberId));
+	}
+
+	// 구매가 글을 읽는 유일한 길이다. 구매의 트랜잭션 안에서 불리면 그 트랜잭션에 합류한다.
+	@Transactional(readOnly = true)
+	public PostForPurchase findForPurchase(long id) {
+		Post post = posts.findByIdAndDeletedAtIsNull(id)
+			.orElseThrow(() -> new ErrorResponseException(HttpStatus.NOT_FOUND));
+		return new PostForPurchase(post.getPrice(), post.getChannel().getCreatorId());
 	}
 
 	@Transactional(readOnly = true)

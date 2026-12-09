@@ -1,7 +1,9 @@
 package com.geulgap.point;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.ErrorResponseException;
 
 @Service
 public class PointService {
@@ -22,6 +24,17 @@ public class PointService {
 		MemberPoint memberPoint = memberPoints.findForUpdate(memberId).orElseThrow();
 		memberPoint.change(amount);
 		pointHistories.save(new PointHistory(memberId, type, amount, memberPoint.getBalance(), sourceId));
+	}
+
+	// 동시 구매에서 잔액이 틀어지는 것을 재현하려고 일부러 락을 뺐다. 잔액을 change로만 바꾼다는 규칙의 임시 예외다. 포인트 줄을 findById로 읽어서, 같은 독자의 구매 둘이 같은 잔액을 읽고 각자 뺀 값을 저장하면 한쪽의 차감이 사라진다.
+	@Transactional
+	public void spendWithoutLock(long memberId, long price, long purchaseId) {
+		MemberPoint memberPoint = memberPoints.findById(memberId).orElseThrow();
+		if (memberPoint.getBalance() < price) {
+			throw new ErrorResponseException(HttpStatus.CONFLICT);
+		}
+		memberPoint.change(-price);
+		pointHistories.save(new PointHistory(memberId, PointHistoryType.PURCHASE, -price, memberPoint.getBalance(), purchaseId));
 	}
 
 	// 포인트 줄은 가입 때 생기므로 항상 있다.

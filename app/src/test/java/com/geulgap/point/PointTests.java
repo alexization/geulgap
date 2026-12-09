@@ -112,7 +112,7 @@ class PointTests {
 	}
 
 	// 충전 하나가 남기는 줄과 같다: 잔액을 늘리고 포인트 내역 한 줄. source_id는 (type, source_id) 유일 제약만 피하면 된다.
-	// 이 클래스의 컨텍스트에서 포인트 내역을 넣는 것은 이 메서드뿐이다(가짜 PG를 쓰는 ChargeTests는 컨텍스트와 MySQL이 따로다).
+	// 같은 MySQL에 PurchaseTests도 CHARGE 내역을 넣지만 source_id를 아주 큰 수부터 세서 겹치지 않는다(가짜 PG를 쓰는 ChargeTests는 컨텍스트와 MySQL이 따로다).
 	private long addCharge(long memberId, long amount) {
 		jdbc.update("update member_point set balance = balance + ? where member_id = ?", amount, memberId);
 		jdbc.update("""

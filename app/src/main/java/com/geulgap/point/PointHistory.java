@@ -23,12 +23,12 @@ class PointHistory {
 	@Enumerated(EnumType.STRING)
 	private PointHistoryType type;
 
-	// 부호 있음. 충전은 양수다.
+	// 부호 있음. 충전은 양수, 구매는 음수다.
 	private long amount;
 
 	private long balanceAfter;
 
-	// 원인의 id. type이 CHARGE면 충전의 id다.
+	// 원인의 id. type이 CHARGE면 충전의 id, PURCHASE면 구매의 id다.
 	private Long sourceId;
 
 	private Instant createdAt;
