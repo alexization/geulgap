@@ -35,7 +35,7 @@ class ChargeService {
 			return replay(recorder.find(memberId, idempotencyKey).orElseThrow(() -> ex), amount);
 		}
 		return pgClient.approve(charge.getId(), amount)
-			.map((result) -> recorder.apply(charge.getId(), result))
+			.map((result) -> recorder.apply(charge.getId(), result == PaymentStatus.APPROVED))
 			.orElse(charge);
 	}
 
