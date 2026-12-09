@@ -31,10 +31,10 @@ record PointHistoryListResponse(
 		@Schema(description = "포인트 내역 id")
 		Long id,
 
-		@Schema(description = "종류. CHARGE(충전)")
+		@Schema(description = "종류. CHARGE(충전), PURCHASE(구매)")
 		PointHistoryType type,
 
-		@Schema(description = "바뀐 포인트. 부호가 있고 충전은 양수다")
+		@Schema(description = "바뀐 포인트. 부호가 있고 충전은 양수, 구매는 음수다")
 		long amount,
 
 		@Schema(description = "이 줄이 반영된 뒤의 잔액")
