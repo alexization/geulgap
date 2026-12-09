@@ -11,6 +11,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.IntStream;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -26,6 +27,15 @@ class PaymentTests {
 	int port;
 
 	HttpClient client = HttpClient.newHttpClient();
+
+	@BeforeEach
+	void resetBehavior() throws Exception {
+		HttpResponse<String> response = client.send(HttpRequest.newBuilder(uri("/behavior"))
+			.header("Content-Type", "application/json")
+			.PUT(HttpRequest.BodyPublishers.ofString("{}"))
+			.build(), HttpResponse.BodyHandlers.ofString());
+		assertThat(response.statusCode()).isEqualTo(200);
+	}
 
 	@Test
 	@DisplayName("새 주문번호로 승인을 요청하면 200과 APPROVED 결제를 주고, 조회가 같은 본문을 준다")
