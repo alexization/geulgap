@@ -17,7 +17,7 @@ record PostResponse(
 	@Schema(description = "가격(포인트). 0이면 무료 글")
 	long price,
 
-	@Schema(description = "본문. 이 요청이 본문을 볼 수 없으면(유료 글이고 그 글의 창작자가 아님) null이다. 본문은 1자 이상이라 null은 가려진 경우뿐이다",
+	@Schema(description = "본문. 이 요청이 본문을 볼 수 없으면(유료 글이고 그 글의 창작자도 아니고 열람 권한도 없음) null이다. 본문은 1자 이상이라 null은 가려진 경우뿐이다",
 			nullable = true)
 	String body,
 

@@ -190,6 +190,8 @@ class PurchaseTests {
 		assertThat(balanceOf(readerId)).isEqualTo(500);
 		assertThat(purchaseCountOf(readerId)).isZero();
 		assertThat(purchaseHistoryCountOf(readerId)).isZero();
+		assertThat(postAccessCountOf(readerId, postId)).isZero();
+		assertThat(send("GET", "/posts/" + postId, null, tokenOf(readerId)).body()).contains("\"body\":null");
 		assertBalanceMatchesHistories(readerId);
 	}
 
@@ -228,6 +230,67 @@ class PurchaseTests {
 	}
 
 	@Test
+	@DisplayName("T8 유료 글 상세 조회")
+	void showsBodyToReaderWithAccess() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		long postId = writePost(creatorToken, 1_000);
+		long readerId = signUp();
+		addCharge(readerId, 5_000);
+		String readerToken = tokenOf(readerId);
+		send("POST", "/posts/" + postId + "/purchase", null, readerToken);
+
+		HttpResponse<String> anonymous = send("GET", "/posts/" + postId, null, null);
+		HttpResponse<String> notPurchased = send("GET", "/posts/" + postId, null, tokenOf(signUp()));
+		HttpResponse<String> purchased = send("GET", "/posts/" + postId, null, readerToken);
+		HttpResponse<String> creator = send("GET", "/posts/" + postId, null, creatorToken);
+
+		assertThat(anonymous.statusCode()).isEqualTo(200);
+		assertThat(anonymous.body()).contains("\"title\":\"유료 글\"", "\"price\":1000,", "\"body\":null");
+		assertThat(notPurchased.statusCode()).isEqualTo(200);
+		assertThat(notPurchased.body()).contains("\"title\":\"유료 글\"", "\"price\":1000,", "\"body\":null");
+		assertThat(purchased.statusCode()).isEqualTo(200);
+		assertThat(purchased.body()).contains("\"body\":\"본문\"");
+		assertThat(creator.statusCode()).isEqualTo(200);
+		assertThat(creator.body()).contains("\"body\":\"본문\"");
+	}
+
+	@Test
+	@DisplayName("독자 A가 산 글을 독자 B가 보면 body가 null이다. 구매 뒤 창작자가 가격을 고쳐도 A는 본문을 본다")
+	void showsBodyOnlyToPurchasedReader() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		long postId = writePost(creatorToken, 1_000);
+		long readerAId = signUp();
+		addCharge(readerAId, 5_000);
+		String readerAToken = tokenOf(readerAId);
+		send("POST", "/posts/" + postId + "/purchase", null, readerAToken);
+
+		HttpResponse<String> readerB = send("GET", "/posts/" + postId, null, tokenOf(signUp()));
+		HttpResponse<String> update = send("PUT", "/posts/" + postId, """
+			{"title":"유료 글","body":"본문","price":2000}""", creatorToken);
+		HttpResponse<String> readerA = send("GET", "/posts/" + postId, null, readerAToken);
+
+		assertThat(readerB.body()).contains("\"body\":null");
+		assertThat(update.statusCode()).isEqualTo(200);
+		assertThat(readerA.body()).contains("\"price\":2000,", "\"body\":\"본문\"");
+	}
+
+	// 삭제된 글을 구매한 독자가 보는 길은 소장본이 생길 때 따로 만든다.
+	@Test
+	@DisplayName("구매한 글이 삭제되면 구매한 독자에게도 글 상세가 404다")
+	void hidesDeletedPostFromPurchasedReader() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		long postId = writePost(creatorToken, 1_000);
+		long readerId = signUp();
+		addCharge(readerId, 5_000);
+		String readerToken = tokenOf(readerId);
+		assertThat(send("POST", "/posts/" + postId + "/purchase", null, readerToken).statusCode()).isEqualTo(200);
+
+		send("DELETE", "/posts/" + postId, null, creatorToken);
+
+		assertThat(send("GET", "/posts/" + postId, null, readerToken).statusCode()).isEqualTo(404);
+	}
+
+	@Test
 	@DisplayName("T5 자기 글을 구매")
 	void rejectsOwnPost() throws Exception {
 		long creatorId = signUp();
@@ -242,6 +305,7 @@ class PurchaseTests {
 		assertThat(purchaseCountOf(creatorId)).isZero();
 		assertThat(balanceOf(creatorId)).isEqualTo(5_000);
 		assertThat(purchaseHistoryCountOf(creatorId)).isZero();
+		assertThat(postAccessCountOf(creatorId, postId)).isZero();
 		assertThat(send("GET", "/posts/" + postId, null, creatorToken).body()).contains("\"body\":\"본문\"");
 		assertBalanceMatchesHistories(creatorId);
 	}
@@ -344,6 +408,7 @@ class PurchaseTests {
 			softly.assertThat(responses).as("응답 본문").extracting(HttpResponse::body).containsOnly(responses.getFirst().body());
 			softly.assertThat(purchaseCountOf(readerId)).as("purchase 줄 수").isEqualTo(1);
 			softly.assertThat(balanceOf(readerId)).as("잔액").isEqualTo(9_000);
+			softly.assertThat(postAccessCountOf(readerId, postId)).as("post_access 줄 수").isEqualTo(1);
 			softly.assertThat(purchaseHistoryCountOf(readerId)).as("PURCHASE 내역 줄 수").isEqualTo(1);
 			softly.assertThat(balanceOf(readerId)).as("잔액 = 포인트 내역 금액의 합").isEqualTo(historySumOf(readerId));
 			softly.assertThat(balanceOf(readerId)).as("잔액 ≥ 0").isNotNegative();
@@ -367,6 +432,7 @@ class PurchaseTests {
 			softly.assertThat(second.body()).as("두 번째 응답 본문").isEqualTo(first.body());
 			softly.assertThat(purchaseCountOf(readerId)).as("purchase 줄 수").isEqualTo(1);
 			softly.assertThat(balanceOf(readerId)).as("잔액").isEqualTo(4_000);
+			softly.assertThat(postAccessCountOf(readerId, postId)).as("post_access 줄 수").isEqualTo(1);
 			softly.assertThat(purchaseHistoryCountOf(readerId)).as("PURCHASE 내역 줄 수").isEqualTo(1);
 			softly.assertThat(balanceOf(readerId)).as("잔액 = 포인트 내역 금액의 합").isEqualTo(historySumOf(readerId));
 			softly.assertThat(balanceOf(readerId)).as("잔액 ≥ 0").isNotNegative();
@@ -395,6 +461,11 @@ class PurchaseTests {
 
 	private long purchaseCountOf(long readerId) {
 		return jdbc.queryForObject("select count(*) from purchase where reader_id = ?", Long.class, readerId);
+	}
+
+	private long postAccessCountOf(long readerId, long postId) {
+		return jdbc.queryForObject("select count(*) from post_access where reader_id = ? and post_id = ?",
+				Long.class, readerId, postId);
 	}
 
 	private long purchaseHistoryCountOf(long memberId) {
