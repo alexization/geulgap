@@ -10,6 +10,8 @@ import jakarta.persistence.LockModeType;
 
 interface ChargeRepository extends JpaRepository<Charge, Long> {
 
+	Optional<Charge> findByMemberIdAndIdempotencyKey(long memberId, String idempotencyKey);
+
 	// SELECT ... FOR UPDATE. 결과 반영이 같은 충전을 두 번 완료하지 않도록 잠그고 상태를 본다.
 	@Lock(LockModeType.PESSIMISTIC_WRITE)
 	@Query("select c from Charge c where c.id = :id")

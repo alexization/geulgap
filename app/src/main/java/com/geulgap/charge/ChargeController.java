@@ -9,6 +9,8 @@ import com.geulgap.auth.CurrentMemberId;
 
 import io.swagger.v3.oas.annotations.Parameter;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 
 @RestController
 class ChargeController {
@@ -19,11 +21,11 @@ class ChargeController {
 		this.chargeService = chargeService;
 	}
 
-	// 결과가 무엇이든 200이다. PG의 거절도 처리된 요청의 결과다. 헤더가 없으면 400이다.
+	// 결과가 무엇이든 200이다. PG의 거절도 처리된 요청의 결과다. 헤더가 없거나 공백뿐이거나 64자를 넘으면 400이다.
 	@PostMapping("/charges")
 	ChargeResponse charge(@CurrentMemberId Long memberId,
-			@Parameter(description = "멱등 키. 같은 회원이 같은 키로 보낸 요청은 같은 충전이다")
-			@RequestHeader("Idempotency-Key") String idempotencyKey,
+			@Parameter(description = "멱등 키(1~64자, 대소문자를 가린다). 같은 회원이 같은 키로 보낸 요청은 같은 충전이다")
+			@RequestHeader("Idempotency-Key") @NotBlank @Size(max = 64) String idempotencyKey,
 			@Valid @RequestBody ChargeRequest request) {
 		return ChargeResponse.from(chargeService.charge(memberId, request.amount(), idempotencyKey));
 	}

@@ -1,5 +1,7 @@
 package com.geulgap.charge;
 
+import java.util.Optional;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -10,7 +12,7 @@ import com.geulgap.point.MemberPointRepository;
 import com.geulgap.point.PointHistoryType;
 import com.geulgap.point.PointService;
 
-// 충전의 트랜잭션 둘. ChargeService와 다른 빈이라서 프록시를 거쳐 @Transactional이 먹는다.
+// 충전의 트랜잭션들. ChargeService와 다른 빈이라서 프록시를 거쳐 @Transactional이 먹는다.
 @Component
 class ChargeRecorder {
 
@@ -24,6 +26,12 @@ class ChargeRecorder {
 		this.charges = charges;
 		this.memberPoints = memberPoints;
 		this.pointService = pointService;
+	}
+
+	// 같은 (회원, 멱등 키)의 충전. 부를 때마다 새 트랜잭션이라 그 순간까지 커밋된 줄이 보인다.
+	@Transactional(readOnly = true)
+	Optional<Charge> find(long memberId, String idempotencyKey) {
+		return charges.findByMemberIdAndIdempotencyKey(memberId, idempotencyKey);
 	}
 
 	// 트랜잭션 1. 한도 검사는 포인트 줄을 잠그지 않고 대기 중인 충전도 세지 않는다. 그래서 동시에 온 충전은 한도를 넘길 수 있다.

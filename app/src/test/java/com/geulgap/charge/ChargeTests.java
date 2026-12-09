@@ -10,11 +10,14 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterAll;
@@ -228,6 +231,184 @@ class ChargeTests {
 		assertThat(noKey.headers().firstValue("Content-Type")).hasValue("application/problem+json");
 		assertThat(chargeCountOf(memberId)).isZero();
 		assertThat(pgRequests).isEmpty();
+	}
+
+	@Test
+	@DisplayName("T13 같은 멱등 키로 충전 두 번(차례로)")
+	void returnsSameChargeForSequentialRetry() throws Exception {
+		long memberId = signUp();
+		String token = tokenOf(memberId);
+		String key = UUID.randomUUID().toString();
+
+		HttpResponse<String> first = charge(token, key, """
+			{"amount":10000}""");
+		HttpResponse<String> second = charge(token, key, """
+			{"amount":10000}""");
+
+		assertThat(first.statusCode()).isEqualTo(200);
+		assertThat(second.statusCode()).isEqualTo(200);
+		assertThat(second.body()).isEqualTo(first.body());
+		assertThat(chargeCountOf(memberId)).isOne();
+		assertThat(pgRequests).hasSize(1);
+		assertThat(historyCountOf(memberId)).isOne();
+		assertThat(balanceOf(memberId)).isEqualTo(10_000);
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	@Test
+	@DisplayName("T13 같은 멱등 키로 충전 두 번(동시에)")
+	void returnsSameChargeForConcurrentRequests() throws Exception {
+		long memberId = signUp();
+		String token = tokenOf(memberId);
+		String key = UUID.randomUUID().toString();
+		pgHandler = (exchange, body) -> {
+			try {
+				Thread.sleep(300);
+			}
+			catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+			}
+			respondPayment(exchange, body, "APPROVED");
+		};
+
+		List<HttpResponse<String>> responses;
+		try (var executor = Executors.newFixedThreadPool(10)) {
+			CountDownLatch start = new CountDownLatch(1);
+			List<Future<HttpResponse<String>>> futures = new ArrayList<>();
+			for (int i = 0; i < 10; i++) {
+				futures.add(executor.submit(() -> {
+					start.await();
+					return charge(token, key, """
+						{"amount":10000}""");
+				}));
+			}
+			start.countDown();
+			responses = new ArrayList<>();
+			for (Future<HttpResponse<String>> future : futures) {
+				responses.add(future.get());
+			}
+		}
+
+		assertThat(responses).extracting(HttpResponse::statusCode).containsOnly(200);
+		long chargeId = idOf(responses.get(0).body());
+		assertThat(responses).extracting((response) -> idOf(response.body())).containsOnly(chargeId);
+		assertThat(responses).extracting(HttpResponse::body)
+			.allMatch((body) -> body.contains("\"status\":\"COMPLETED\"") || body.contains("\"status\":\"PENDING\""));
+		assertThat(jdbc.queryForList("select status from charge where member_id = ?", String.class, memberId))
+			.containsExactly("COMPLETED");
+		assertThat(pgRequests).hasSize(1);
+		assertThat(historyCountOf(memberId)).isOne();
+		assertThat(balanceOf(memberId)).isEqualTo(10_000);
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	@Test
+	@DisplayName("같은 멱등 키를 다른 금액으로 보내면 409이고 충전은 첫 금액 그대로다")
+	void rejectsSameKeyWithDifferentAmount() throws Exception {
+		long memberId = signUp();
+		String token = tokenOf(memberId);
+		String key = UUID.randomUUID().toString();
+		charge(token, key, """
+			{"amount":10000}""");
+
+		HttpResponse<String> response = charge(token, key, """
+			{"amount":20000}""");
+
+		assertThat(response.statusCode()).isEqualTo(409);
+		assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+		assertThat(jdbc.queryForList("select amount from charge where member_id = ?", Long.class, memberId))
+			.containsExactly(10_000L);
+		assertThat(pgRequests).hasSize(1);
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	@Test
+	@DisplayName("실패한 충전을 같은 멱등 키로 다시 요청하면 FAILED 그대로이고 PG를 다시 부르지 않는다")
+	void returnsFailedChargeWithoutCallingPgAgain() throws Exception {
+		long memberId = signUp();
+		String token = tokenOf(memberId);
+		String key = UUID.randomUUID().toString();
+		pgHandler = (exchange, body) -> respondPayment(exchange, body, "DECLINED");
+		HttpResponse<String> first = charge(token, key, """
+			{"amount":10000}""");
+		pgHandler = (exchange, body) -> respondPayment(exchange, body, "APPROVED");
+
+		HttpResponse<String> retry = charge(token, key, """
+			{"amount":10000}""");
+
+		assertThat(retry.statusCode()).isEqualTo(200);
+		assertThat(retry.body()).isEqualTo(first.body()).contains("\"status\":\"FAILED\"");
+		assertThat(pgRequests).hasSize(1);
+		assertThat(balanceOf(memberId)).isZero();
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	@Test
+	@DisplayName("다른 회원의 같은 멱등 키, 대소문자만 다른 멱등 키는 별개의 충전이다")
+	void separatesKeysByMemberAndCase() throws Exception {
+		long memberId = signUp();
+		long otherId = signUp();
+		String token = tokenOf(memberId);
+
+		charge(token, "abc", """
+			{"amount":10000}""");
+		charge(tokenOf(otherId), "abc", """
+			{"amount":10000}""");
+		charge(token, "ABC", """
+			{"amount":10000}""");
+
+		assertThat(chargeCountOf(memberId)).isEqualTo(2);
+		assertThat(chargeCountOf(otherId)).isOne();
+		assertThat(balanceOf(memberId)).isEqualTo(20_000);
+		assertThat(balanceOf(otherId)).isEqualTo(10_000);
+		assertBalanceMatchesHistories(memberId);
+		assertBalanceMatchesHistories(otherId);
+	}
+
+	@Test
+	@DisplayName("잔액 0에서 500,000을 충전한 뒤 같은 멱등 키로 다시 요청하면 한도에 걸리지 않고 그 충전을 받는다")
+	void retryIsNotCheckedAgainstBalanceLimit() throws Exception {
+		long memberId = signUp();
+		String token = tokenOf(memberId);
+		String key = UUID.randomUUID().toString();
+		HttpResponse<String> first = charge(token, key, """
+			{"amount":500000}""");
+
+		HttpResponse<String> retry = charge(token, key, """
+			{"amount":500000}""");
+
+		assertThat(retry.statusCode()).isEqualTo(200);
+		assertThat(retry.body()).isEqualTo(first.body()).contains("\"status\":\"COMPLETED\"");
+		assertThat(balanceOf(memberId)).isEqualTo(500_000);
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "   ", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" })
+	@DisplayName("멱등 키가 공백뿐이거나 65자면 400이고 충전도 PG 호출도 없다")
+	void rejectsInvalidIdempotencyKey(String key) throws Exception {
+		long memberId = signUp();
+
+		HttpResponse<String> response = charge(tokenOf(memberId), key, """
+			{"amount":10000}""");
+
+		assertThat(response.statusCode()).isEqualTo(400);
+		assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+		assertThat(chargeCountOf(memberId)).isZero();
+		assertThat(pgRequests).isEmpty();
+	}
+
+	@Test
+	@DisplayName("멱등 키가 64자면 충전된다")
+	void accepts64CharIdempotencyKey() throws Exception {
+		long memberId = signUp();
+
+		HttpResponse<String> response = charge(tokenOf(memberId), "a".repeat(64), """
+			{"amount":10000}""");
+
+		assertThat(response.statusCode()).isEqualTo(200);
+		assertThat(chargeCountOf(memberId)).isOne();
+		assertBalanceMatchesHistories(memberId);
 	}
 
 	private long chargeCountOf(long memberId) {
