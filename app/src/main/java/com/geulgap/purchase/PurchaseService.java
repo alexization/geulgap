@@ -2,8 +2,10 @@ package com.geulgap.purchase;
 
 import java.util.Optional;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.ErrorResponseException;
 
 import com.geulgap.point.MemberPointRepository;
 import com.geulgap.point.PointHistoryType;
@@ -43,6 +45,13 @@ class PurchaseService {
 			return purchased.get();
 		}
 		PostForPurchase post = postService.findForPurchase(postId);
+		// 자기 글을 먼저 본다. 자기 무료 글은 403이다.
+		if (post.creatorId() == readerId) {
+			throw new ErrorResponseException(HttpStatus.FORBIDDEN);
+		}
+		if (post.price() == 0) {
+			throw new ErrorResponseException(HttpStatus.CONFLICT);
+		}
 		Purchase purchase = purchases.save(new Purchase(readerId, postId, post.price(), post.creatorId()));
 		pointService.change(readerId, PointHistoryType.PURCHASE, -post.price(), purchase.getId());
 		return purchase;

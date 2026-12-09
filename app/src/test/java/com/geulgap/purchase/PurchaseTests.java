@@ -228,6 +228,62 @@ class PurchaseTests {
 	}
 
 	@Test
+	@DisplayName("T5 자기 글을 구매")
+	void rejectsOwnPost() throws Exception {
+		long creatorId = signUp();
+		String creatorToken = tokenOf(creatorId);
+		long postId = writePost(creatorToken, 1_000);
+		addCharge(creatorId, 5_000);
+
+		HttpResponse<String> response = send("POST", "/posts/" + postId + "/purchase", null, creatorToken);
+
+		assertThat(response.statusCode()).isEqualTo(403);
+		assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+		assertThat(purchaseCountOf(creatorId)).isZero();
+		assertThat(balanceOf(creatorId)).isEqualTo(5_000);
+		assertThat(purchaseHistoryCountOf(creatorId)).isZero();
+		assertThat(send("GET", "/posts/" + postId, null, creatorToken).body()).contains("\"body\":\"본문\"");
+		assertBalanceMatchesHistories(creatorId);
+	}
+
+	@Test
+	@DisplayName("무료 글을 사면 409이고 구매와 포인트 내역이 생기지 않는다")
+	void rejectsFreePost() throws Exception {
+		long postId = writePost(tokenOf(signUp()), 0);
+		long readerId = signUp();
+		addCharge(readerId, 5_000);
+
+		HttpResponse<String> response = send("POST", "/posts/" + postId + "/purchase", null, tokenOf(readerId));
+
+		assertThat(response.statusCode()).isEqualTo(409);
+		assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+		assertThat(purchaseCountOf(readerId)).isZero();
+		assertThat(purchaseHistoryCountOf(readerId)).isZero();
+		assertThat(balanceOf(readerId)).isEqualTo(5_000);
+		assertBalanceMatchesHistories(readerId);
+	}
+
+	@Test
+	@DisplayName("삭제된 자기 글은 404이고, 자기 무료 글은 403이다")
+	void checksNotFoundThenOwnPostThenFree() throws Exception {
+		long creatorId = signUp();
+		String creatorToken = tokenOf(creatorId);
+		long deletedId = writePost(creatorToken, 1_000);
+		send("DELETE", "/posts/" + deletedId, null, creatorToken);
+		long freeId = writePost(creatorToken, 0);
+		addCharge(creatorId, 5_000);
+
+		HttpResponse<String> deleted = send("POST", "/posts/" + deletedId + "/purchase", null, creatorToken);
+		HttpResponse<String> free = send("POST", "/posts/" + freeId + "/purchase", null, creatorToken);
+
+		assertThat(deleted.statusCode()).isEqualTo(404);
+		assertThat(free.statusCode()).isEqualTo(403);
+		assertThat(purchaseCountOf(creatorId)).isZero();
+		assertThat(balanceOf(creatorId)).isEqualTo(5_000);
+		assertBalanceMatchesHistories(creatorId);
+	}
+
+	@Test
 	@DisplayName("토큰이 없으면 401이다")
 	void rejectsWithoutToken() throws Exception {
 		long postId = writePost(tokenOf(signUp()), 1_000);
