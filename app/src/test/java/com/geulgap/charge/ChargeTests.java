@@ -18,18 +18,22 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -41,7 +45,8 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+// 응답 타임아웃 테스트가 3초씩 기다리지 않게 줄인다.
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = "spring.http.clients.read-timeout=500ms")
 class ChargeTests {
 
 	// 가짜 PG. 받은 요청의 본문을 기록하고, 응답은 테스트마다 갈아 끼운 핸들러가 정한다.
@@ -55,7 +60,8 @@ class ChargeTests {
 
 	static volatile PgHandler pgHandler;
 
-	static final HttpServer pg = startPg();
+	// 연결 실패 테스트가 내렸다가 같은 포트에 다시 띄운다.
+	static volatile HttpServer pg = startPg(0);
 
 	@DynamicPropertySource
 	static void pgBaseUrl(DynamicPropertyRegistry registry) {
@@ -411,6 +417,143 @@ class ChargeTests {
 		assertBalanceMatchesHistories(memberId);
 	}
 
+	@Test
+	@DisplayName("T11 가짜 PG가 응답 타임아웃의 두 배 넘게 늦게 답하면 PENDING이고 다시 보내지 않는다")
+	void leavesPendingOnResponseTimeout() throws Exception {
+		long memberId = signUp();
+		pgHandler = (exchange, body) -> {
+			sleep(1500);
+			respondPayment(exchange, body, "APPROVED");
+		};
+
+		HttpResponse<String> response = charge(tokenOf(memberId), UUID.randomUUID().toString(), """
+			{"amount":10000}""");
+
+		assertThat(response.statusCode()).isEqualTo(200);
+		assertThat(response.body()).contains("\"status\":\"PENDING\"");
+		assertThat(balanceOf(memberId)).isZero();
+		assertThat(historyCountOf(memberId)).isZero();
+		assertThat(pgRequests).hasSize(1);
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	@Test
+	@DisplayName("가짜 PG가 500을 한 번 준 뒤 승인하면 COMPLETED이고 받은 요청이 2건이다")
+	void retriesOnceAfterServerError() throws Exception {
+		long memberId = signUp();
+		AtomicInteger calls = new AtomicInteger();
+		pgHandler = (exchange, body) -> {
+			if (calls.incrementAndGet() == 1) {
+				respond(exchange, 500, "{}");
+			}
+			else {
+				respondPayment(exchange, body, "APPROVED");
+			}
+		};
+
+		HttpResponse<String> response = charge(tokenOf(memberId), UUID.randomUUID().toString(), """
+			{"amount":10000}""");
+
+		assertThat(response.statusCode()).isEqualTo(200);
+		assertThat(response.body()).contains("\"status\":\"COMPLETED\"");
+		assertThat(pgRequests).hasSize(2);
+		assertThat(balanceOf(memberId)).isEqualTo(10_000);
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	@Test
+	@DisplayName("가짜 PG가 500을 계속 주면 PENDING이고 받은 요청이 3건이다(처음 1 + 재시도 2)")
+	void leavesPendingWhenServerErrorPersists() throws Exception {
+		long memberId = signUp();
+		pgHandler = (exchange, body) -> respond(exchange, 500, "{}");
+
+		HttpResponse<String> response = charge(tokenOf(memberId), UUID.randomUUID().toString(), """
+			{"amount":10000}""");
+
+		assertThat(response.statusCode()).isEqualTo(200);
+		assertThat(response.body()).contains("\"status\":\"PENDING\"");
+		assertThat(pgRequests).hasSize(3);
+		assertThat(balanceOf(memberId)).isZero();
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	@Test
+	@DisplayName("가짜 PG를 내린 상태에서 충전하면 PENDING이고 잔액이 그대로다")
+	void leavesPendingWhenPgIsDown() throws Exception {
+		long memberId = signUp();
+		String token = tokenOf(memberId);
+		int pgPort = pg.getAddress().getPort();
+		pg.stop(0);
+		HttpResponse<String> response;
+		long elapsedMillis;
+		try {
+			long start = System.nanoTime();
+			response = charge(token, UUID.randomUUID().toString(), """
+				{"amount":10000}""");
+			elapsedMillis = (System.nanoTime() - start) / 1_000_000;
+		}
+		finally {
+			pg = startPg(pgPort);
+		}
+
+		assertThat(response.statusCode()).isEqualTo(200);
+		assertThat(response.body()).contains("\"status\":\"PENDING\"");
+		assertThat(balanceOf(memberId)).isZero();
+		// 재시도 간격 100ms를 두 번 기다렸다면 200ms 이상 걸린다. 다시 보내지 않았다면 몇 ms다.
+		assertThat(elapsedMillis).isGreaterThanOrEqualTo(200);
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	@Test
+	@ExtendWith(OutputCaptureExtension.class)
+	@DisplayName("가짜 PG가 409를 주면 PENDING이고 받은 요청이 1건이며 ERROR 로그를 남긴다")
+	void leavesPendingAndLogsErrorOnClientError(CapturedOutput output) throws Exception {
+		long memberId = signUp();
+		pgHandler = (exchange, body) -> respond(exchange, 409, "{}");
+
+		HttpResponse<String> response = charge(tokenOf(memberId), UUID.randomUUID().toString(), """
+			{"amount":10000}""");
+
+		assertThat(response.statusCode()).isEqualTo(200);
+		assertThat(response.body()).contains("\"status\":\"PENDING\"");
+		assertThat(pgRequests).hasSize(1);
+		assertThat(output.getOut().lines().filter((line) -> line.contains("PG가 승인 요청을 4xx로 거부했다")))
+			.singleElement()
+			.asString()
+			.contains("ERROR");
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	@Test
+	@DisplayName("대기인 충전을 같은 멱등 키로 다시 요청하면 PENDING 그대로이고 PG를 다시 부르지 않는다")
+	void returnsPendingChargeWithoutCallingPgAgain() throws Exception {
+		long memberId = signUp();
+		String token = tokenOf(memberId);
+		String key = UUID.randomUUID().toString();
+		pgHandler = (exchange, body) -> respond(exchange, 500, "{}");
+		HttpResponse<String> first = charge(token, key, """
+			{"amount":10000}""");
+		pgHandler = (exchange, body) -> respondPayment(exchange, body, "APPROVED");
+
+		HttpResponse<String> retry = charge(token, key, """
+			{"amount":10000}""");
+
+		assertThat(retry.statusCode()).isEqualTo(200);
+		assertThat(retry.body()).isEqualTo(first.body()).contains("\"status\":\"PENDING\"");
+		assertThat(pgRequests).hasSize(3);
+		assertThat(balanceOf(memberId)).isZero();
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	private static void sleep(long millis) {
+		try {
+			Thread.sleep(millis);
+		}
+		catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+		}
+	}
+
 	private long chargeCountOf(long memberId) {
 		return jdbc.queryForObject("select count(*) from charge where member_id = ?", Long.class, memberId);
 	}
@@ -430,9 +573,9 @@ class ChargeTests {
 		return jdbc.queryForObject("select balance from member_point where member_id = ?", Long.class, memberId);
 	}
 
-	private static HttpServer startPg() {
+	private static HttpServer startPg(int port) {
 		try {
-			HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+			HttpServer server = HttpServer.create(new InetSocketAddress("localhost", port), 0);
 			server.createContext("/pg/payments", exchange -> {
 				String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
 				pgRequests.add(body);
