@@ -9,7 +9,7 @@
 ## 컨벤션
 
 - 엔드포인트마다 Mapping 어노테이션에 전체 경로를 적는다. 컨트롤러 클래스에는 `@RequestMapping`을 붙이지 않는다.
-- 요청과 응답 DTO의 모든 필드에 `@Schema(description = ...)`를 붙인다.
+- `app`의 요청과 응답 DTO의 모든 필드에 `@Schema(description = ...)`를 붙인다.
 - 조회만 하는 트랜잭션은 `@Transactional(readOnly = true)`로 연다.
 - `app`의 패키지는 `com.geulgap` 아래에 도메인별로 나눈다.
 - 스키마는 Flyway SQL 파일로만 바꾼다. 테이블은 그 테이블을 처음 쓰는 PR이 추가한다.
