@@ -8,6 +8,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -75,19 +76,103 @@ class PurchaseTests {
 	}
 
 	@Test
-	@DisplayName("1,000원에 산 뒤 창작자가 가격을 2,000으로 고쳐도 구매의 가격은 1,000이다")
+	@DisplayName("T7 구매 뒤 가격이 바뀜: 1,000원에 산 뒤 창작자가 가격을 2,000으로 고쳐도 구매의 가격은 1,000이다")
 	void keepsPriceAtPurchase() throws Exception {
 		String creatorToken = tokenOf(signUp());
 		long postId = writePost(creatorToken, 1_000);
 		long readerId = signUp();
 		addCharge(readerId, 5_000);
+		String readerToken = tokenOf(readerId);
 
-		long purchaseId = idOf(send("POST", "/posts/" + postId + "/purchase", null, tokenOf(readerId)).body());
+		HttpResponse<String> first = send("POST", "/posts/" + postId + "/purchase", null, readerToken);
+		long purchaseId = idOf(first.body());
 		HttpResponse<String> update = send("PUT", "/posts/" + postId, """
 			{"title":"유료 글","body":"본문","price":2000}""", creatorToken);
 
 		assertThat(update.statusCode()).isEqualTo(200);
 		assertThat(jdbc.queryForObject("select price from purchase where id = ?", Long.class, purchaseId)).isEqualTo(1_000);
+
+		long otherReaderId = signUp();
+		addCharge(otherReaderId, 5_000);
+		HttpResponse<String> other = send("POST", "/posts/" + postId + "/purchase", null, tokenOf(otherReaderId));
+
+		assertThat(other.statusCode()).isEqualTo(200);
+		assertThat(other.body()).contains("\"price\":2000,");
+		assertThat(balanceOf(otherReaderId)).isEqualTo(3_000);
+
+		HttpResponse<String> again = send("POST", "/posts/" + postId + "/purchase", null, readerToken);
+
+		assertThat(again.statusCode()).isEqualTo(200);
+		assertThat(again.body()).isEqualTo(first.body()).contains("\"price\":1000,");
+		assertThat(balanceOf(readerId)).isEqualTo(4_000);
+		assertBalanceMatchesHistories(readerId);
+		assertBalanceMatchesHistories(otherReaderId);
+	}
+
+	@Test
+	@DisplayName("잔액이 0이어도 이미 구매한 글의 구매 요청은 200이고 기존 구매를 준다")
+	void returnsPurchaseWhenBalanceIsZero() throws Exception {
+		long postId = writePost(tokenOf(signUp()), 1_000);
+		long readerId = signUp();
+		addCharge(readerId, 1_000);
+		String readerToken = tokenOf(readerId);
+
+		HttpResponse<String> first = send("POST", "/posts/" + postId + "/purchase", null, readerToken);
+		HttpResponse<String> again = send("POST", "/posts/" + postId + "/purchase", null, readerToken);
+
+		assertThat(again.statusCode()).isEqualTo(200);
+		assertThat(again.body()).isEqualTo(first.body());
+		assertThat(purchaseCountOf(readerId)).isEqualTo(1);
+		assertThat(balanceOf(readerId)).isZero();
+		assertBalanceMatchesHistories(readerId);
+	}
+
+	@Test
+	@DisplayName("구매한 뒤 글이 삭제돼도 다시 온 구매 요청은 200이고 기존 구매를 준다")
+	void returnsPurchaseAfterPostIsDeleted() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		long postId = writePost(creatorToken, 1_000);
+		long readerId = signUp();
+		addCharge(readerId, 5_000);
+		String readerToken = tokenOf(readerId);
+		long otherReaderId = signUp();
+		addCharge(otherReaderId, 5_000);
+
+		HttpResponse<String> first = send("POST", "/posts/" + postId + "/purchase", null, readerToken);
+		send("DELETE", "/posts/" + postId, null, creatorToken);
+		HttpResponse<String> again = send("POST", "/posts/" + postId + "/purchase", null, readerToken);
+		HttpResponse<String> other = send("POST", "/posts/" + postId + "/purchase", null, tokenOf(otherReaderId));
+
+		assertThat(again.statusCode()).isEqualTo(200);
+		assertThat(again.body()).isEqualTo(first.body());
+		assertThat(purchaseCountOf(readerId)).isEqualTo(1);
+		assertThat(balanceOf(readerId)).isEqualTo(4_000);
+		assertThat(other.statusCode()).isEqualTo(404);
+		assertThat(purchaseCountOf(otherReaderId)).isZero();
+		assertThat(balanceOf(otherReaderId)).isEqualTo(5_000);
+		assertBalanceMatchesHistories(readerId);
+		assertBalanceMatchesHistories(otherReaderId);
+	}
+
+	@Test
+	@DisplayName("구매한 뒤 창작자가 글을 무료로 고쳐도 다시 온 구매 요청은 200이고 기존 구매를 준다")
+	void returnsPurchaseAfterPostBecomesFree() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		long postId = writePost(creatorToken, 1_000);
+		long readerId = signUp();
+		addCharge(readerId, 5_000);
+		String readerToken = tokenOf(readerId);
+
+		HttpResponse<String> first = send("POST", "/posts/" + postId + "/purchase", null, readerToken);
+		HttpResponse<String> update = send("PUT", "/posts/" + postId, """
+			{"title":"유료 글","body":"본문","price":0}""", creatorToken);
+		HttpResponse<String> again = send("POST", "/posts/" + postId + "/purchase", null, readerToken);
+
+		assertThat(update.statusCode()).isEqualTo(200);
+		assertThat(again.statusCode()).isEqualTo(200);
+		assertThat(again.body()).isEqualTo(first.body()).contains("\"price\":1000,");
+		assertThat(purchaseCountOf(readerId)).isEqualTo(1);
+		assertThat(balanceOf(readerId)).isEqualTo(4_000);
 		assertBalanceMatchesHistories(readerId);
 	}
 
@@ -158,7 +243,7 @@ class PurchaseTests {
 		long readerId = signUp();
 		addCharge(readerId, 10_000);
 
-		List<Integer> statuses = purchaseAtOnce(tokenOf(readerId), postIds);
+		List<Integer> statuses = purchaseAtOnce(tokenOf(readerId), postIds).stream().map(HttpResponse::statusCode).toList();
 
 		SoftAssertions.assertSoftly(softly -> {
 			softly.assertThat(statuses).as("응답 상태").containsOnly(200);
@@ -177,7 +262,7 @@ class PurchaseTests {
 		long readerId = signUp();
 		addCharge(readerId, 1_000);
 
-		List<Integer> statuses = purchaseAtOnce(tokenOf(readerId), postIds);
+		List<Integer> statuses = purchaseAtOnce(tokenOf(readerId), postIds).stream().map(HttpResponse::statusCode).toList();
 
 		SoftAssertions.assertSoftly(softly -> {
 			softly.assertThat(statuses).as("응답 상태").containsExactlyInAnyOrder(200, 409, 409, 409, 409, 409, 409, 409, 409, 409);
@@ -189,23 +274,66 @@ class PurchaseTests {
 		});
 	}
 
-	// 스레드 10개가 래치에서 기다렸다가 한꺼번에 구매 요청을 보낸다. 응답 상태를 돌려준다.
-	private List<Integer> purchaseAtOnce(String token, List<Long> postIds) throws Exception {
+	@Test
+	@DisplayName("T3 같은 글에 대한 구매 요청 10개가 동시에 옴")
+	void purchasesSamePostConcurrently() throws Exception {
+		long postId = writePost(tokenOf(signUp()), 1_000);
+		long readerId = signUp();
+		addCharge(readerId, 10_000);
+
+		List<HttpResponse<String>> responses = purchaseAtOnce(tokenOf(readerId), Collections.nCopies(10, postId));
+
+		SoftAssertions.assertSoftly(softly -> {
+			softly.assertThat(responses).as("응답 상태").extracting(HttpResponse::statusCode).containsOnly(200);
+			softly.assertThat(responses).as("응답 본문").extracting(HttpResponse::body).containsOnly(responses.getFirst().body());
+			softly.assertThat(purchaseCountOf(readerId)).as("purchase 줄 수").isEqualTo(1);
+			softly.assertThat(balanceOf(readerId)).as("잔액").isEqualTo(9_000);
+			softly.assertThat(purchaseHistoryCountOf(readerId)).as("PURCHASE 내역 줄 수").isEqualTo(1);
+			softly.assertThat(balanceOf(readerId)).as("잔액 = 포인트 내역 금액의 합").isEqualTo(historySumOf(readerId));
+			softly.assertThat(balanceOf(readerId)).as("잔액 ≥ 0").isNotNegative();
+		});
+	}
+
+	@Test
+	@DisplayName("T4 같은 글을 차례로 두 번 구매")
+	void purchasesSamePostTwice() throws Exception {
+		long postId = writePost(tokenOf(signUp()), 1_000);
+		long readerId = signUp();
+		addCharge(readerId, 5_000);
+		String readerToken = tokenOf(readerId);
+
+		HttpResponse<String> first = send("POST", "/posts/" + postId + "/purchase", null, readerToken);
+		HttpResponse<String> second = send("POST", "/posts/" + postId + "/purchase", null, readerToken);
+
+		SoftAssertions.assertSoftly(softly -> {
+			softly.assertThat(first.statusCode()).as("첫 응답 상태").isEqualTo(200);
+			softly.assertThat(second.statusCode()).as("두 번째 응답 상태").isEqualTo(200);
+			softly.assertThat(second.body()).as("두 번째 응답 본문").isEqualTo(first.body());
+			softly.assertThat(purchaseCountOf(readerId)).as("purchase 줄 수").isEqualTo(1);
+			softly.assertThat(balanceOf(readerId)).as("잔액").isEqualTo(4_000);
+			softly.assertThat(purchaseHistoryCountOf(readerId)).as("PURCHASE 내역 줄 수").isEqualTo(1);
+			softly.assertThat(balanceOf(readerId)).as("잔액 = 포인트 내역 금액의 합").isEqualTo(historySumOf(readerId));
+			softly.assertThat(balanceOf(readerId)).as("잔액 ≥ 0").isNotNegative();
+		});
+	}
+
+	// 스레드 10개가 래치에서 기다렸다가 한꺼번에 구매 요청을 보낸다. 응답을 postIds의 순서대로 돌려준다.
+	private List<HttpResponse<String>> purchaseAtOnce(String token, List<Long> postIds) throws Exception {
 		CountDownLatch start = new CountDownLatch(1);
 		try (ExecutorService executor = Executors.newFixedThreadPool(postIds.size())) {
-			List<Future<Integer>> responses = new ArrayList<>();
+			List<Future<HttpResponse<String>>> futures = new ArrayList<>();
 			for (long postId : postIds) {
-				responses.add(executor.submit(() -> {
+				futures.add(executor.submit(() -> {
 					start.await();
-					return send("POST", "/posts/" + postId + "/purchase", null, token).statusCode();
+					return send("POST", "/posts/" + postId + "/purchase", null, token);
 				}));
 			}
 			start.countDown();
-			List<Integer> statuses = new ArrayList<>();
-			for (Future<Integer> response : responses) {
-				statuses.add(response.get());
+			List<HttpResponse<String>> responses = new ArrayList<>();
+			for (Future<HttpResponse<String>> future : futures) {
+				responses.add(future.get());
 			}
-			return statuses;
+			return responses;
 		}
 	}
 
