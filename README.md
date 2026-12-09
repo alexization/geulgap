@@ -15,6 +15,38 @@ docker compose up --build
 - API 문서: http://localhost:8080/swagger-ui.html
 - mock-external 상태 확인: http://localhost:8081/actuator/health
 
+## mock-external의 동작 설정
+
+`mock-external`은 모의 PG(`/pg/payments`)와 모의 발송(`/notifications/send`)을 띄운다. `PUT /behavior`로 둘을 일부러 느리게 하거나 실패하게 만들 수 있고, 재시작하지 않아도 바로 적용된다. 응답은 바뀐 설정 전체다.
+
+```sh
+# PG 지연 켜기: 승인을 기록하고 5초 뒤에 응답한다
+curl -X PUT localhost:8081/behavior -H 'Content-Type: application/json' \
+  -d '{"pg": {"delayMs": 5000}}'
+
+# PG 거절 켜기: 새 주문번호를 전부 거절한다(200, status DECLINED)
+curl -X PUT localhost:8081/behavior -H 'Content-Type: application/json' \
+  -d '{"pg": {"declineRate": 1}}'
+
+# 초기화: 전부 0으로 되돌린다
+curl -X PUT localhost:8081/behavior -H 'Content-Type: application/json' -d '{}'
+```
+
+| 칸 | 뜻 | 범위 |
+| --- | --- | --- |
+| `pg.delayMs` | 결제를 기록한 뒤 응답하기 전에 기다리는 시간(ms) | 0 이상 |
+| `pg.errorRate` | 승인 요청이 500으로 끝날 비율. 결제를 기록하지 않는다 | 0.0~1.0 |
+| `pg.declineRate` | 새 결제가 거절로 정해질 비율 | 0.0~1.0 |
+| `sender.delayMs` | 발송을 받아 로그를 남긴 뒤 응답하기 전에 기다리는 시간(ms) | 0 이상 |
+| `sender.errorRate` | 발송 요청이 500으로 끝날 비율 | 0.0~1.0 |
+
+본문 전체가 새 설정이 된다(전체 교체). 빠진 칸은 0이라서, `{"pg": {"delayMs": 5000}}`을 보내면 앞서 켜 둔 다른 값은 전부 0으로 돌아간다. 범위를 벗어난 값은 400이고 설정은 그대로다.
+
+한계:
+
+- 결제와 설정을 메모리에만 둔다. `mock-external`을 재시작하면 결제가 전부 사라지고 설정은 0으로 돌아간다.
+- 설정 API에 인증이 없다. 8081 포트에 닿는 사람은 누구나 설정을 바꿀 수 있다.
+
 ## 테스트
 
 ```sh
