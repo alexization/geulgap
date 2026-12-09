@@ -19,22 +19,15 @@ public class PointService {
 
 	// 잔액을 바꾸는 유일한 길이다. 잔액 변경과 포인트 내역 한 줄이 한 트랜잭션에 묶여서 "잔액 = 포인트 내역의 합"이 지켜진다.
 	// 부른 쪽의 트랜잭션에 합류한다. 포인트 줄을 잠그므로, 다른 줄도 잠그는 쪽은 그 줄을 먼저 잠근다(충전 줄 → 포인트 줄).
+	// 바꾼 뒤 잔액이 0보다 작아지면 409이고 잔액도 포인트 내역도 바꾸지 않는다. 잔액은 0보다 작아지지 않는다는 규칙이 여기 한 곳에서 지켜진다.
 	@Transactional
 	public void change(long memberId, PointHistoryType type, long amount, long sourceId) {
 		MemberPoint memberPoint = memberPoints.findForUpdate(memberId).orElseThrow();
-		memberPoint.change(amount);
-		pointHistories.save(new PointHistory(memberId, type, amount, memberPoint.getBalance(), sourceId));
-	}
-
-	// 동시 구매에서 잔액이 틀어지는 것을 재현하려고 일부러 락을 뺐다. 잔액을 change로만 바꾼다는 규칙의 임시 예외다. 포인트 줄을 findById로 읽어서, 같은 독자의 구매 둘이 같은 잔액을 읽고 각자 뺀 값을 저장하면 한쪽의 차감이 사라진다.
-	@Transactional
-	public void spendWithoutLock(long memberId, long price, long purchaseId) {
-		MemberPoint memberPoint = memberPoints.findById(memberId).orElseThrow();
-		if (memberPoint.getBalance() < price) {
+		if (memberPoint.getBalance() + amount < 0) {
 			throw new ErrorResponseException(HttpStatus.CONFLICT);
 		}
-		memberPoint.change(-price);
-		pointHistories.save(new PointHistory(memberId, PointHistoryType.PURCHASE, -price, memberPoint.getBalance(), purchaseId));
+		memberPoint.change(amount);
+		pointHistories.save(new PointHistory(memberId, type, amount, memberPoint.getBalance(), sourceId));
 	}
 
 	// 포인트 줄은 가입 때 생기므로 항상 있다.

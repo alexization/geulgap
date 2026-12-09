@@ -971,6 +971,63 @@ class ChargeTests {
 	}
 
 	@Test
+	@DisplayName("T15 같은 회원의 충전 완료와 구매가 동시에 일어남")
+	void chargesCompletedByRecoveryAndPurchasesAtOnceAllCount() throws Exception {
+		long readerId = signUp();
+		String readerToken = tokenOf(readerId);
+		// 시작 잔액이 있어서 구매가 충전보다 먼저 처리돼도 잔액 부족이 나지 않는다.
+		charge(readerToken, UUID.randomUUID().toString(), """
+			{"amount":10000}""");
+		for (int i = 0; i < 5; i++) {
+			agedPendingCharge(readerToken, 10_000);
+		}
+		pgLookupHandler = (exchange, orderId) -> respondLookup(exchange, orderId, 10_000, "APPROVED");
+		String creatorToken = tokenOf(signUp());
+		send("POST", "/channels", """
+			{"name":"내 채널"}""", creatorToken, null);
+		List<Long> postIds = new ArrayList<>();
+		for (int i = 0; i < 10; i++) {
+			postIds.add(idOf(send("POST", "/posts", """
+				{"title":"유료 글","body":"본문","price":1000}""", creatorToken, null).body()));
+		}
+
+		List<Integer> statuses = new ArrayList<>();
+		try (var executor = Executors.newFixedThreadPool(11)) {
+			CountDownLatch start = new CountDownLatch(1);
+			List<Future<Integer>> purchases = new ArrayList<>();
+			for (long postId : postIds) {
+				purchases.add(executor.submit(() -> {
+					start.await();
+					return send("POST", "/posts/" + postId + "/purchase", null, readerToken, null).statusCode();
+				}));
+			}
+			Future<?> recovery = executor.submit(() -> {
+				start.await();
+				chargeRecovery.recover();
+				return null;
+			});
+			start.countDown();
+			for (Future<Integer> purchase : purchases) {
+				statuses.add(purchase.get());
+			}
+			recovery.get();
+		}
+
+		assertThat(jdbc.queryForList("select status from charge where member_id = ?", String.class, readerId))
+			.hasSize(6)
+			.containsOnly("COMPLETED");
+		assertThat(statuses).hasSize(10).containsOnly(200);
+		// 충전 완료와 구매가 같은 포인트 줄을 잠근다. 락이 없으면 두 변경이 같은 잔액을 읽어 한쪽이 사라진다.
+		assertThat(balanceOf(readerId)).isEqualTo(50_000);
+		assertThat(historyCountOf(readerId)).isEqualTo(16);
+		assertThat(jdbc.queryForObject(
+				"select balance_after from point_history where member_id = ? order by id desc limit 1", Long.class,
+				readerId))
+			.isEqualTo(balanceOf(readerId));
+		assertBalanceMatchesHistories(readerId);
+	}
+
+	@Test
 	@DisplayName("테스트 컨텍스트에서는 스케줄이 꺼져 있다")
 	void schedulingIsDisabledInTests() {
 		assertThat(context.getBeanNamesForType(ScheduledAnnotationBeanPostProcessor.class)).isEmpty();

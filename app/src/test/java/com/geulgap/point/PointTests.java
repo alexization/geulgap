@@ -10,10 +10,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,9 +24,13 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.geulgap.TestcontainersConfiguration;
 import com.geulgap.auth.AccessTokenIssuer;
+
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 
 // 가짜 PG 없이 돈다. 충전이 남기는 줄(잔액, 포인트 내역)을 JDBC로 직접 넣는다.
 @Import(TestcontainersConfiguration.class)
@@ -38,6 +44,15 @@ class PointTests {
 
 	@Autowired
 	AccessTokenIssuer accessTokenIssuer;
+
+	@Autowired
+	MemberPointRepository memberPoints;
+
+	@Autowired
+	TransactionTemplate tx;
+
+	@Autowired
+	EntityManager em;
 
 	@Value("${local.server.port}")
 	int port;
@@ -102,6 +117,43 @@ class PointTests {
 		assertThat(response.statusCode()).isEqualTo(200);
 		assertThat(response.body()).isEqualTo("""
 			{"histories":[],"nextCursor":null}""");
+	}
+
+	// 구매가 포인트 줄을 락으로 처음 읽어야 하는 근거다. refresh 뒤에는 최신 잔액을 받을 것으로 봤는데 옛 잔액이 나왔다.
+	// SQL 로그를 보면 findForUpdate만 FOR UPDATE를 보내고, refresh 둘은 FOR UPDATE 없는 SELECT를 보낸다(락을 건 refresh는 이미 잡은 락이라 그런 것으로 보인다).
+	// FOR UPDATE 없는 SELECT는 REPEATABLE READ에서 처음 findById가 찍은 스냅샷을 읽는다.
+	@Test
+	@DisplayName("락 없이 읽어 둔 포인트 줄을 같은 트랜잭션에서 잠그고 다시 읽으면 옛 잔액을 받는다. refresh를 해도, 락을 걸고 refresh를 해도 옛 잔액이다")
+	void lockedReadReturnsEntityAlreadyRead() throws Exception {
+		long memberId = signUp();
+		addCharge(memberId, 10_000);
+
+		tx.executeWithoutResult(status -> {
+			MemberPoint read = memberPoints.findById(memberId).orElseThrow();
+			// 다른 스레드라 다른 트랜잭션이다. findById가 락 없이 읽었으므로 기다리지 않고 커밋한다.
+			try (var executor = Executors.newSingleThreadExecutor()) {
+				executor.submit(() -> jdbc.update("update member_point set balance = 7000 where member_id = ?", memberId))
+					.get();
+			}
+			catch (Exception ex) {
+				throw new IllegalStateException(ex);
+			}
+			MemberPoint locked = memberPoints.findForUpdate(memberId).orElseThrow();
+			long lockedBalance = locked.getBalance();
+			em.refresh(locked);
+			long refreshedBalance = locked.getBalance();
+			em.refresh(locked, LockModeType.PESSIMISTIC_WRITE);
+
+			SoftAssertions.assertSoftly(softly -> {
+				softly.assertThat(locked).as("findForUpdate가 돌려준 객체가 findById의 객체와 같다").isSameAs(read);
+				softly.assertThat(lockedBalance).as("findForUpdate 뒤의 잔액").isEqualTo(10_000);
+				softly.assertThat(refreshedBalance).as("refresh 뒤의 잔액").isEqualTo(10_000);
+				softly.assertThat(locked.getBalance()).as("락을 건 refresh 뒤의 잔액").isEqualTo(10_000);
+			});
+		});
+
+		assertThat(jdbc.queryForObject("select balance from member_point where member_id = ?", Long.class, memberId))
+			.as("다른 트랜잭션이 커밋한 잔액").isEqualTo(7_000);
 	}
 
 	@Test
