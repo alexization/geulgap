@@ -18,6 +18,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
@@ -35,8 +36,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -89,6 +92,9 @@ class ChargeTests {
 
 	@Autowired
 	ChargeRecovery chargeRecovery;
+
+	@Autowired
+	ApplicationContext context;
 
 	@Value("${local.server.port}")
 	int port;
@@ -826,6 +832,138 @@ class ChargeTests {
 		assertThat(pgLookups).hasSize(101).endsWith(String.valueOf(newest));
 		assertThat(statusOf(newest)).isEqualTo("FAILED");
 		assertBalanceMatchesHistories(memberId);
+	}
+
+	@Test
+	@DisplayName("T14 요청 처리와 복구 작업이 같은 충전을 동시에 완료하려 함(차례가 정해진 판)")
+	void requestAppliesAfterRecoveryCompletedSameCharge() throws Exception {
+		long memberId = signUp();
+		String token = tokenOf(memberId);
+		CountDownLatch received = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		pgHandler = (exchange, body) -> {
+			received.countDown();
+			try {
+				release.await();
+			}
+			catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+			}
+			respondPayment(exchange, body, "APPROVED");
+		};
+		pgLookupHandler = (exchange, orderId) -> respondLookup(exchange, orderId, 10_000, "APPROVED");
+
+		HttpResponse<String> response;
+		long heldMillis;
+		try (var executor = Executors.newSingleThreadExecutor()) {
+			Future<HttpResponse<String>> request = executor.submit(() -> charge(token, UUID.randomUUID().toString(), """
+				{"amount":10000}"""));
+			assertThat(received.await(5, TimeUnit.SECONDS)).isTrue();
+			long start = System.nanoTime();
+			try {
+				long chargeId = Long.parseLong(orderIdOf(pgRequests.get(0)));
+				age(chargeId);
+				chargeRecovery.recover();
+				assertThat(statusOf(chargeId)).isEqualTo("COMPLETED");
+			}
+			finally {
+				release.countDown();
+				heldMillis = (System.nanoTime() - start) / 1_000_000;
+			}
+			response = request.get();
+		}
+
+		// 응답 타임아웃(500ms) 안에 풀었으니 요청 쪽도 승인을 받아 결과 반영을 불렀다. 타임아웃이었다면 PENDING이다.
+		assertThat(heldMillis).isLessThan(500);
+		assertThat(response.statusCode()).isEqualTo(200);
+		assertThat(response.body()).contains("\"status\":\"COMPLETED\"");
+		assertThat(historyCountOf(memberId)).isOne();
+		assertThat(balanceOf(memberId)).isEqualTo(10_000);
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	@Test
+	@ExtendWith(OutputCaptureExtension.class)
+	@DisplayName("T14 요청 처리와 복구 작업이 같은 충전을 동시에 완료하려 함(동시 판)")
+	void concurrentRecoveriesCompleteChargeOnce(CapturedOutput output) throws Exception {
+		long memberId = signUp();
+		long chargeId = agedPendingCharge(tokenOf(memberId), 10_000);
+		pgLookupHandler = (exchange, orderId) -> respondLookup(exchange, orderId, 10_000, "APPROVED");
+
+		try (var executor = Executors.newFixedThreadPool(10)) {
+			CountDownLatch start = new CountDownLatch(1);
+			List<Future<?>> futures = new ArrayList<>();
+			for (int i = 0; i < 10; i++) {
+				futures.add(executor.submit(() -> {
+					start.await();
+					chargeRecovery.recover();
+					return null;
+				}));
+			}
+			start.countDown();
+			for (Future<?> future : futures) {
+				future.get();
+			}
+		}
+
+		assertThat(statusOf(chargeId)).isEqualTo("COMPLETED");
+		assertThat(historyCountOf(memberId)).isOne();
+		assertThat(balanceOf(memberId)).isEqualTo(10_000);
+		// recover()는 한 건의 예외를 로그로 삼킨다. 그래서 예외로 끝난 것이 없다는 것은 이 로그가 없다는 것까지 본다.
+		assertThat(output.getOut()).doesNotContain("복구 작업이 충전을 처리하지 못했다");
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	@Test
+	@DisplayName("같은 회원의 충전 완료가 요청 처리와 복구 작업에서 동시에 일어남")
+	void chargesCompletedByRequestsAndRecoveryAtOnceAllCount() throws Exception {
+		long memberId = signUp();
+		String token = tokenOf(memberId);
+		for (int i = 0; i < 5; i++) {
+			agedPendingCharge(token, 10_000);
+		}
+		pgLookupHandler = (exchange, orderId) -> respondLookup(exchange, orderId, 10_000, "APPROVED");
+
+		List<HttpResponse<String>> responses = new ArrayList<>();
+		try (var executor = Executors.newFixedThreadPool(6)) {
+			CountDownLatch start = new CountDownLatch(1);
+			List<Future<HttpResponse<String>>> requests = new ArrayList<>();
+			for (int i = 0; i < 5; i++) {
+				requests.add(executor.submit(() -> {
+					start.await();
+					return charge(token, UUID.randomUUID().toString(), """
+						{"amount":10000}""");
+				}));
+			}
+			Future<?> recovery = executor.submit(() -> {
+				start.await();
+				chargeRecovery.recover();
+				return null;
+			});
+			start.countDown();
+			for (Future<HttpResponse<String>> request : requests) {
+				responses.add(request.get());
+			}
+			recovery.get();
+		}
+
+		assertThat(responses).extracting(HttpResponse::body).allMatch((body) -> body.contains("\"status\":\"COMPLETED\""));
+		assertThat(jdbc.queryForList("select status from charge where member_id = ?", String.class, memberId))
+			.hasSize(10)
+			.containsOnly("COMPLETED");
+		// 포인트 줄의 락이 없으면 두 변경이 같은 잔액을 읽어 한쪽의 증가가 사라진다.
+		assertThat(balanceOf(memberId)).isEqualTo(100_000);
+		assertThat(historyCountOf(memberId)).isEqualTo(10);
+		assertThat(jdbc.queryForObject("select max(balance_after) from point_history where member_id = ?", Long.class,
+				memberId))
+			.isEqualTo(balanceOf(memberId));
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	@Test
+	@DisplayName("테스트 컨텍스트에서는 스케줄이 꺼져 있다")
+	void schedulingIsDisabledInTests() {
+		assertThat(context.getBeanNamesForType(ScheduledAnnotationBeanPostProcessor.class)).isEmpty();
 	}
 
 	// 승인 요청이 500만 받아 대기로 남은 충전을 만들고, 만든 지 1분이 지난 것으로 만든다.

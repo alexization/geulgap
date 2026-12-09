@@ -2,9 +2,11 @@ package com.geulgap.charge;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 // 복구 작업. 대기로 남은 충전을 모의 PG에 조회해 완료나 실패로 맞춘다.
@@ -29,6 +31,9 @@ class ChargeRecovery {
 		this.pgClient = pgClient;
 	}
 
+	// 고정 지연이라 앞 바퀴가 끝난 뒤부터 센다. 두 바퀴가 겹치지 않는다. 첫 바퀴는 app이 뜬 직후다.
+	// 예외가 밖으로 나가도 다음 바퀴는 돈다(반복 작업의 기본 오류 처리가 로그만 남기고 삼킨다).
+	@Scheduled(fixedDelay = 30, timeUnit = TimeUnit.SECONDS)
 	void recover() {
 		for (Charge charge : recorder.findPendingBefore(Instant.now().minus(MIN_AGE), MAX_PER_ROUND)) {
 			try {
