@@ -1,7 +1,10 @@
 package com.geulgap.charge;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
+import org.springframework.data.domain.Limit;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,6 +42,13 @@ class ChargeRecorder {
 		return charges.findByIdAndMemberId(chargeId, memberId);
 	}
 
+	// 복구 작업의 대상. 오래된 순이다.
+	@Transactional(readOnly = true)
+	List<Charge> findPendingBefore(Instant cutoff, int limit) {
+		return charges.findByStatusAndCreatedAtBeforeOrderByCreatedAtAscIdAsc(ChargeStatus.PENDING, cutoff,
+				Limit.of(limit));
+	}
+
 	// 트랜잭션 1. 한도 검사는 포인트 줄을 잠그지 않고 대기 중인 충전도 세지 않는다. 그래서 동시에 온 충전은 한도를 넘길 수 있다.
 	@Transactional
 	Charge create(long memberId, long amount, String idempotencyKey) {
@@ -52,12 +62,12 @@ class ChargeRecorder {
 	// 트랜잭션 2. 트랜잭션 1의 엔티티를 넘겨받지 않고 다시 잠가 읽는다. 그사이 다른 쪽이 상태를 바꿨을 수 있다.
 	// 이미 PENDING이 아니면 아무것도 하지 않는다. 한도는 보지 않는다(PG가 이미 승인했다).
 	@Transactional
-	Charge apply(long chargeId, PaymentStatus result) {
+	Charge apply(long chargeId, boolean approved) {
 		Charge charge = charges.findForUpdate(chargeId).orElseThrow();
 		if (charge.getStatus() != ChargeStatus.PENDING) {
 			return charge;
 		}
-		if (result == PaymentStatus.APPROVED) {
+		if (approved) {
 			charge.complete();
 			pointService.change(charge.getMemberId(), PointHistoryType.CHARGE, charge.getAmount(), charge.getId());
 		}

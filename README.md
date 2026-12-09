@@ -74,9 +74,26 @@ curl localhost:8080/points -H "Authorization: Bearer $TOKEN"
 
 포인트 내역은 `GET /points/histories`, 충전 하나는 `GET /charges/{id}`로 본다.
 
-모의 PG에 `pg.delayMs`를 5000으로 켜고 충전하면, `app`이 응답을 3초까지 기다리다가 결과를 모르는 충전으로 남기고 `"status":"PENDING"`으로 답한다. 잔액은 늘지 않는다.
+모의 PG에 `pg.delayMs`를 5000으로 켜고 충전하면, `app`이 응답을 3초까지 기다리다가 결과를 모르는 충전으로 남기고 `"status":"PENDING"`으로 답한다. 잔액은 아직 늘지 않는다.
 
-한계: PG가 답하지 않아 대기(`PENDING`)로 남은 충전을 PG 조회로 맞추는 복구 작업이 아직 없다. 모의 PG가 그 결제를 승인했더라도 그 충전은 계속 대기이고 포인트가 들어오지 않는다.
+대기(`PENDING`)로 남은 충전은 복구 작업이 맞춘다. 복구 작업은 `app`이 뜰 때 한 번 돌고, 그 뒤로는 앞 바퀴가 끝나고 30초마다 돈다. 만든 지 1분이 지난 대기 충전을 오래된 순으로 모의 PG에 하나씩 조회해서, 승인이면 완료로 바꾸고 포인트를 주고, 거절이거나 모의 PG에 결제가 없으면 실패로 바꾼다. 조회에도 답을 못 받으면 대기 그대로 두고 다음 바퀴에 다시 묻는다.
+
+```sh
+# PG 지연을 켜고 충전하면 대기로 답한다
+curl -X PUT localhost:8081/behavior -H 'Content-Type: application/json' \
+  -d '{"pg": {"delayMs": 5000}}'
+curl -X POST localhost:8080/charges -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: charge-2' -d '{"amount":10000}'
+# {"id":2,"amount":10000,"status":"PENDING","createdAt":"..."}
+
+# 1분에서 1분 30초쯤 뒤에 다시 보면 완료다
+curl localhost:8080/charges/2 -H "Authorization: Bearer $TOKEN"
+# {"id":2,"amount":10000,"status":"COMPLETED","createdAt":"..."}
+```
+
+개발용 컴퓨터에서 1초 간격으로 물었을 때, 대기로 답을 받은 뒤 66.5초 만에 완료가 보였고 잔액이 10,000 늘었다. 기준 1분에 바퀴 간격 30초 중 남은 만큼이 더해지므로 걸리는 시간은 충전마다 다르다. 왜 이렇게 나눴는지는 `docs/adr/0003-charge-pg-call-outside-transaction.md`에 있다.
+
+한계: 모의 PG는 결제를 메모리에만 둔다. 대기 충전이 남은 상태에서 `mock-external`을 재시작하면 그 결제가 사라지므로, 모의 PG가 승인했던 충전이라도 복구 작업이 결제가 없다고 보고 실패로 바꾼다.
 
 ## 테스트
 
