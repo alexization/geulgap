@@ -34,6 +34,11 @@ class ChargeRecorder {
 		return charges.findByMemberIdAndIdempotencyKey(memberId, idempotencyKey);
 	}
 
+	@Transactional(readOnly = true)
+	Optional<Charge> findOwn(long memberId, long chargeId) {
+		return charges.findByIdAndMemberId(chargeId, memberId);
+	}
+
 	// 트랜잭션 1. 한도 검사는 포인트 줄을 잠그지 않고 대기 중인 충전도 세지 않는다. 그래서 동시에 온 충전은 한도를 넘길 수 있다.
 	@Transactional
 	Charge create(long memberId, long amount, String idempotencyKey) {

@@ -545,6 +545,40 @@ class ChargeTests {
 		assertBalanceMatchesHistories(memberId);
 	}
 
+	@Test
+	@DisplayName("충전 조회는 200이고 충전 요청의 응답과 본문이 같다")
+	void findsCharge() throws Exception {
+		long memberId = signUp();
+		String token = tokenOf(memberId);
+		HttpResponse<String> charged = charge(token, UUID.randomUUID().toString(), """
+			{"amount":10000}""");
+
+		HttpResponse<String> found = send("GET", "/charges/" + idOf(charged.body()), null, token, null);
+
+		assertThat(found.statusCode()).isEqualTo(200);
+		assertThat(found.body()).isEqualTo(charged.body());
+		assertBalanceMatchesHistories(memberId);
+	}
+
+	@Test
+	@DisplayName("남의 충전과 없는 충전의 조회는 404이고, 토큰이 없으면 401이다")
+	void hidesOthersCharge() throws Exception {
+		long memberId = signUp();
+		long chargeId = idOf(charge(tokenOf(memberId), UUID.randomUUID().toString(), """
+			{"amount":10000}""").body());
+		String otherToken = tokenOf(signUp());
+
+		HttpResponse<String> others = send("GET", "/charges/" + chargeId, null, otherToken, null);
+		HttpResponse<String> missing = send("GET", "/charges/" + (chargeId + 1000), null, otherToken, null);
+		HttpResponse<String> noToken = send("GET", "/charges/" + chargeId, null, null, null);
+
+		assertThat(others.statusCode()).isEqualTo(404);
+		assertThat(others.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+		assertThat(missing.statusCode()).isEqualTo(404);
+		assertThat(noToken.statusCode()).isEqualTo(401);
+		assertBalanceMatchesHistories(memberId);
+	}
+
 	private static void sleep(long millis) {
 		try {
 			Thread.sleep(millis);

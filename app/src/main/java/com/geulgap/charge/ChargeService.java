@@ -39,6 +39,11 @@ class ChargeService {
 			.orElse(charge);
 	}
 
+	// 남의 충전도 없는 충전과 같이 404다. 남의 충전이 있다는 것조차 알리지 않는다.
+	Charge find(long memberId, long chargeId) {
+		return recorder.findOwn(memberId, chargeId).orElseThrow(() -> new ErrorResponseException(HttpStatus.NOT_FOUND));
+	}
+
 	// 이미 있는 충전을 지금 상태 그대로 준다. PG를 다시 부르지 않는다.
 	private Charge replay(Charge existing, long amount) {
 		if (existing.getAmount() != amount) {

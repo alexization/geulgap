@@ -47,6 +47,37 @@ curl -X PUT localhost:8081/behavior -H 'Content-Type: application/json' -d '{}'
 - 결제와 설정을 메모리에만 둔다. `mock-external`을 재시작하면 결제가 전부 사라지고 설정은 0으로 돌아간다.
 - 설정 API에 인증이 없다. 8081 포트에 닿는 사람은 누구나 설정을 바꿀 수 있다.
 
+## 충전을 손으로 해 보기
+
+`app`은 충전할 때 `PG_BASE_URL`이 가리키는 모의 PG에 승인을 요청한다. `compose.yaml`은 이 값을 `http://mock-external:8081`로 넣는다. 넣지 않으면 기본값 `http://localhost:8081`이다(`app`을 compose 밖에서 띄울 때).
+
+`docker compose up --build`로 띄운 뒤:
+
+```sh
+# 가입
+curl -X POST localhost:8080/members -H 'Content-Type: application/json' \
+  -d '{"email":"reader@example.com","password":"password1","nickname":"독자"}'
+
+# 로그인: 응답의 accessToken을 TOKEN에 담는다
+TOKEN=$(curl -s -X POST localhost:8080/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"reader@example.com","password":"password1"}' | sed 's/.*"accessToken":"\([^"]*\)".*/\1/')
+
+# 충전: 같은 Idempotency-Key로 다시 보내면 새로 충전하지 않고 처음 충전을 그대로 준다
+curl -X POST localhost:8080/charges -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: charge-1' -d '{"amount":10000}'
+# {"id":1,"amount":10000,"status":"COMPLETED","createdAt":"..."}
+
+# 잔액
+curl localhost:8080/points -H "Authorization: Bearer $TOKEN"
+# {"balance":10000}
+```
+
+포인트 내역은 `GET /points/histories`, 충전 하나는 `GET /charges/{id}`로 본다.
+
+모의 PG에 `pg.delayMs`를 5000으로 켜고 충전하면, `app`이 응답을 3초까지 기다리다가 결과를 모르는 충전으로 남기고 `"status":"PENDING"`으로 답한다. 잔액은 늘지 않는다.
+
+한계: PG가 답하지 않아 대기(`PENDING`)로 남은 충전을 PG 조회로 맞추는 복구 작업이 아직 없다. 모의 PG가 그 결제를 승인했더라도 그 충전은 계속 대기이고 포인트가 들어오지 않는다.
+
 ## 테스트
 
 ```sh

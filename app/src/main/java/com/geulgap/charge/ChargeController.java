@@ -1,5 +1,7 @@
 package com.geulgap.charge;
 
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -28,6 +30,12 @@ class ChargeController {
 			@RequestHeader("Idempotency-Key") @NotBlank @Size(max = 64) String idempotencyKey,
 			@Valid @RequestBody ChargeRequest request) {
 		return ChargeResponse.from(chargeService.charge(memberId, request.amount(), idempotencyKey));
+	}
+
+	// 대기를 받은 독자가 결과를 확인하는 길이다.
+	@GetMapping("/charges/{id}")
+	ChargeResponse find(@CurrentMemberId Long memberId, @PathVariable long id) {
+		return ChargeResponse.from(chargeService.find(memberId, id));
 	}
 
 }

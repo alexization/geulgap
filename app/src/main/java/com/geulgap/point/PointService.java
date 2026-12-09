@@ -24,4 +24,17 @@ public class PointService {
 		pointHistories.save(new PointHistory(memberId, type, amount, memberPoint.getBalance(), sourceId));
 	}
 
+	// 포인트 줄은 가입 때 생기므로 항상 있다.
+	@Transactional(readOnly = true)
+	long balance(long memberId) {
+		return memberPoints.findById(memberId).orElseThrow().getBalance();
+	}
+
+	// 커서가 없는 첫 페이지는 커서가 가장 큰 수인 것으로 다뤄, 커서가 있을 때와 같은 쿼리를 쓴다.
+	@Transactional(readOnly = true)
+	PointHistoryListResponse histories(long memberId, Long cursor) {
+		return PointHistoryListResponse.of(pointHistories.findByMemberIdAndIdLessThanOrderByIdDesc(
+				memberId, cursor == null ? Long.MAX_VALUE : cursor, PointHistoryListResponse.QUERY_LIMIT));
+	}
+
 }

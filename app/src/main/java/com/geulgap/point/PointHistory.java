@@ -45,4 +45,24 @@ class PointHistory {
 		this.createdAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
 	}
 
+	Long getId() {
+		return id;
+	}
+
+	PointHistoryType getType() {
+		return type;
+	}
+
+	long getAmount() {
+		return amount;
+	}
+
+	long getBalanceAfter() {
+		return balanceAfter;
+	}
+
+	Instant getCreatedAt() {
+		return createdAt;
+	}
+
 }
