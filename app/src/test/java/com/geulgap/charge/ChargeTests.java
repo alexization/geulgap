@@ -1,6 +1,7 @@
 package com.geulgap.charge;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -13,6 +14,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -20,12 +22,17 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.stream.IntStream;
+
+import javax.sql.DataSource;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,11 +49,14 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.geulgap.TestcontainersConfiguration;
 import com.geulgap.auth.AccessTokenIssuer;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.HikariPoolMXBean;
 
 @Import(TestcontainersConfiguration.class)
 // 응답 타임아웃 테스트가 3초씩 기다리지 않게 줄인다.
@@ -964,6 +974,148 @@ class ChargeTests {
 	@DisplayName("테스트 컨텍스트에서는 스케줄이 꺼져 있다")
 	void schedulingIsDisabledInTests() {
 		assertThat(context.getBeanNamesForType(ScheduledAnnotationBeanPostProcessor.class)).isEmpty();
+	}
+
+	// 결정 기록 0003의 실험. 버린 대안 "저장, PG 호출, 포인트 지급을 한 트랜잭션에"를 지금 구현과 같은 가짜 PG로 잰다.
+	// 잰 값은 출력해서 결정 기록에 옮긴다.
+	@Nested
+	@DisplayName("결정 기록 0003의 실험")
+	class OneTransactionExperiment {
+
+		@Autowired
+		ChargeService chargeService;
+
+		@Autowired
+		ChargeRecorder recorder;
+
+		@Autowired
+		PgClient pgClient;
+
+		@Autowired
+		TransactionTemplate transactionTemplate;
+
+		@Autowired
+		DataSource dataSource;
+
+		@Test
+		@DisplayName("실험 1, 2 한 트랜잭션: PG가 10건을 붙잡은 동안 커넥션 10개가 다 잡히고, 상관없는 GET /points가 PG가 풀릴 때까지 기다린다")
+		void oneTransactionHoldsConnectionsWhileWaitingForPg() throws Exception {
+			Measurement measurement = chargeTenWhilePgHolds(
+					(memberId, key) -> chargeInOneTransaction(memberId, key, () -> {
+					}));
+
+			System.out.println("실험 1, 2 [한 트랜잭션] " + measurement);
+			assertThat(measurement.activeConnections()).isEqualTo(10);
+			assertThat(measurement.pointsMillis()).isGreaterThanOrEqualTo(300);
+		}
+
+		@Test
+		@DisplayName("실험 1, 2 지금 구현: PG가 10건을 붙잡은 동안 잡힌 커넥션이 없고, 상관없는 GET /points가 바로 끝난다")
+		void currentHoldsNoConnectionWhileWaitingForPg() throws Exception {
+			Measurement measurement = chargeTenWhilePgHolds(
+					(memberId, key) -> chargeService.charge(memberId, 10_000, key));
+
+			System.out.println("실험 1, 2 [지금 구현] " + measurement);
+			assertThat(measurement.activeConnections()).isZero();
+			assertThat(measurement.pointsMillis()).isLessThan(200);
+		}
+
+		@Test
+		@DisplayName("실험 3 한 트랜잭션: PG 승인 직후 예외로 끝나면 충전 줄이 없고 가짜 PG에는 승인 1건이 남는다")
+		void oneTransactionLeavesNoTraceOfApprovedPayment() throws Exception {
+			long memberId = signUp();
+
+			assertThatThrownBy(() -> chargeInOneTransaction(memberId, UUID.randomUUID().toString(), () -> {
+				throw new IllegalStateException("승인 응답을 받은 직후의 예외");
+			})).isInstanceOf(IllegalStateException.class);
+
+			long chargeRows = chargeCountOf(memberId);
+			System.out.println("실험 3 [한 트랜잭션] 충전 줄=" + chargeRows + ", 가짜 PG가 승인한 요청=" + pgRequests.size());
+			assertThat(chargeRows).isZero();
+			assertThat(pgRequests).hasSize(1);
+			// 가짜 PG가 승인한 주문번호의 충전이 DB에 없다. 복구 작업이 물어볼 대기 줄도 없다.
+			assertThat(jdbc.queryForObject("select count(*) from charge where id = ?", Long.class,
+					Long.parseLong(orderIdOf(pgRequests.get(0)))))
+				.isZero();
+			assertThat(balanceOf(memberId)).isZero();
+			assertBalanceMatchesHistories(memberId);
+		}
+
+		// 버린 대안. 바깥 트랜잭션 하나에 안쪽의 @Transactional(create, apply)이 합류한다.
+		private Charge chargeInOneTransaction(long memberId, String idempotencyKey, Runnable afterApproval) {
+			return transactionTemplate.execute((status) -> {
+				Charge charge = recorder.create(memberId, 10_000, idempotencyKey);
+				Optional<PaymentStatus> result = pgClient.approve(charge.getId(), 10_000);
+				afterApproval.run();
+				return result.map((approved) -> recorder.apply(charge.getId(), approved == PaymentStatus.APPROVED))
+					.orElse(charge);
+			});
+		}
+
+		// 회원 10명이 10,000씩 동시에 충전하고, 가짜 PG가 10건을 다 받으면 사용 중 커넥션 수를 읽는다.
+		// 그 순간 다른 회원의 GET /points를 보내고 300ms 뒤에 가짜 PG를 풀어 준다.
+		// 커넥션이 다 잡혀 있을 수 있으니 붙잡은 동안 테스트 스레드는 DB를 읽지 않는다.
+		private Measurement chargeTenWhilePgHolds(BiFunction<Long, String, Charge> charger) throws Exception {
+			List<Long> memberIds = new ArrayList<>();
+			for (int i = 0; i < 10; i++) {
+				memberIds.add(signUp());
+			}
+			String bystanderToken = tokenOf(signUp());
+			HikariPoolMXBean pool = dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean();
+			AtomicLong firstReceivedAt = new AtomicLong();
+			CountDownLatch received = new CountDownLatch(10);
+			CountDownLatch release = new CountDownLatch(1);
+			pgHandler = (exchange, body) -> {
+				firstReceivedAt.compareAndSet(0, System.nanoTime());
+				received.countDown();
+				try {
+					release.await();
+				}
+				catch (InterruptedException ex) {
+					Thread.currentThread().interrupt();
+				}
+				respondPayment(exchange, body, "APPROVED");
+			};
+
+			Measurement measurement;
+			try (var executor = Executors.newFixedThreadPool(11)) {
+				List<Future<Charge>> charges = memberIds.stream()
+					.map((memberId) -> executor.submit(() -> charger.apply(memberId, UUID.randomUUID().toString())))
+					.toList();
+				int activeConnections;
+				Future<Long> pointsMillis;
+				long heldMillis;
+				try {
+					assertThat(received.await(5, TimeUnit.SECONDS)).isTrue();
+					activeConnections = pool.getActiveConnections();
+					pointsMillis = executor.submit(() -> {
+						long start = System.nanoTime();
+						assertThat(send("GET", "/points", null, bystanderToken, null).statusCode()).isEqualTo(200);
+						return (System.nanoTime() - start) / 1_000_000;
+					});
+					sleep(300);
+				}
+				finally {
+					release.countDown();
+					heldMillis = (System.nanoTime() - firstReceivedAt.get()) / 1_000_000;
+				}
+				for (Future<Charge> charge : charges) {
+					assertThat(charge.get().getStatus()).isEqualTo(ChargeStatus.COMPLETED);
+				}
+				measurement = new Measurement(activeConnections, pointsMillis.get(), heldMillis);
+			}
+			// 응답 타임아웃(500ms) 안에 풀었다. 그래서 10건이 다 승인을 받아 완료됐다.
+			assertThat(measurement.heldMillis()).isLessThan(500);
+			for (long memberId : memberIds) {
+				assertThat(balanceOf(memberId)).isEqualTo(10_000);
+				assertBalanceMatchesHistories(memberId);
+			}
+			return measurement;
+		}
+
+		record Measurement(int activeConnections, long pointsMillis, long heldMillis) {
+		}
+
 	}
 
 	// 승인 요청이 500만 받아 대기로 남은 충전을 만들고, 만든 지 1분이 지난 것으로 만든다.
