@@ -56,7 +56,7 @@ public class PostService {
 	public PostForPurchase findForPurchase(long id) {
 		Post post = posts.findByIdAndDeletedAtIsNull(id)
 			.orElseThrow(() -> new ErrorResponseException(HttpStatus.NOT_FOUND));
-		return new PostForPurchase(post.getPrice(), post.getChannel().getCreatorId());
+		return new PostForPurchase(post.getPrice(), post.getChannel().getCreatorId(), post.getTitle());
 	}
 
 	// 구매만 부른다. 구매의 트랜잭션에 합류해서, 구매가 되돌려지면 열람 권한도 같이 되돌려진다.
