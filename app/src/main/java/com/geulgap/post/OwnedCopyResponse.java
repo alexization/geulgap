@@ -6,10 +6,10 @@ record OwnedCopyResponse(
 	@Schema(description = "글 id")
 	Long postId,
 
-	@Schema(description = "소장본의 제목. 그 글의 가장 새 판의 제목이다")
+	@Schema(description = "판의 제목. 소장본이면 그 글의 가장 새 판, 구매본이면 요청한 독자가 산 시점의 판이다")
 	String title,
 
-	@Schema(description = "소장본의 본문. 그 글의 가장 새 판의 본문이다")
+	@Schema(description = "판의 본문. 소장본이면 그 글의 가장 새 판, 구매본이면 요청한 독자가 산 시점의 판이다")
 	String body) {
 
 	static OwnedCopyResponse of(PostRevision postRevision) {

@@ -28,4 +28,8 @@ class PostAccess {
 		this.revision = revision;
 	}
 
+	long getRevision() {
+		return revision;
+	}
+
 }

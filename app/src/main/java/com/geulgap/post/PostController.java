@@ -52,6 +52,11 @@ class PostController {
 		return postService.findOwnedCopy(memberId, id);
 	}
 
+	@GetMapping("/posts/{id}/purchased-copy")
+	OwnedCopyResponse findPurchasedCopy(@CurrentMemberId Long memberId, @PathVariable long id) {
+		return postService.findPurchasedCopy(memberId, id);
+	}
+
 	@PutMapping("/posts/{id}")
 	PostResponse update(@CurrentMemberId Long memberId, @PathVariable long id,
 			@Valid @RequestBody PostRequest request) {

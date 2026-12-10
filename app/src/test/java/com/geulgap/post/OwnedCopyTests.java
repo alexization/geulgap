@@ -7,10 +7,17 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -118,15 +125,25 @@ class OwnedCopyTests {
 	@Test
 	@DisplayName("소장본을 볼 수 없는 경우: 토큰이 없으면 401, 구매하지 않은 회원과 창작자와 없는 글은 404다")
 	void rejectsOwnedCopy() throws Exception {
+		assertRejects("owned-copy");
+	}
+
+	@Test
+	@DisplayName("구매본을 볼 수 없는 경우: 토큰이 없으면 401, 구매하지 않은 회원과 창작자와 없는 글은 404다")
+	void rejectsPurchasedCopy() throws Exception {
+		assertRejects("purchased-copy");
+	}
+
+	private void assertRejects(String copy) throws Exception {
 		String creatorToken = tokenOf(signUp());
 		long postId = writePost(creatorToken, "제목 1", "본문 1", 1_000);
 		send("POST", "/posts/" + postId + "/purchase", null, tokenOf(readerWith(5_000)));
-		String path = "/posts/" + postId + "/owned-copy";
+		String path = "/posts/" + postId + "/" + copy;
 
 		assertThat(send("GET", path, null, null).statusCode()).isEqualTo(401);
 		assertNotFound(send("GET", path, null, tokenOf(signUp())));
 		assertNotFound(send("GET", path, null, creatorToken));
-		assertNotFound(send("GET", "/posts/" + Long.MAX_VALUE + "/owned-copy", null, tokenOf(signUp())));
+		assertNotFound(send("GET", "/posts/" + Long.MAX_VALUE + "/" + copy, null, tokenOf(signUp())));
 	}
 
 	@Test
@@ -155,6 +172,103 @@ class OwnedCopyTests {
 		assertThat(revisionCountOf(postId)).isZero();
 	}
 
+	@Test
+	@DisplayName("T22 수정 뒤 다른 독자가 구매함")
+	void newPurchaseAfterUpdateMovesOwnedCopy() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		long postId = writePost(creatorToken, "제목 1", "본문 1", 1_000);
+		String readerA = tokenOf(readerWith(5_000));
+		String readerB = tokenOf(readerWith(5_000));
+
+		send("POST", "/posts/" + postId + "/purchase", null, readerA);
+		update(creatorToken, postId, "제목 2", "본문 2", 1_000);
+		assertThat(copyOf(postId, "owned-copy", readerA)).isEqualTo(copyBody(postId, 1));
+
+		send("POST", "/posts/" + postId + "/purchase", null, readerB);
+
+		assertThat(copyOf(postId, "owned-copy", readerA)).isEqualTo(copyBody(postId, 2));
+		assertThat(copyOf(postId, "purchased-copy", readerA)).isEqualTo(copyBody(postId, 1));
+		assertThat(copyOf(postId, "owned-copy", readerB)).isEqualTo(copyBody(postId, 2));
+		assertThat(copyOf(postId, "purchased-copy", readerB)).isEqualTo(copyBody(postId, 2));
+		assertThat(revisionCountOf(postId)).isEqualTo(2);
+	}
+
+	@Test
+	@DisplayName("구매가 없었던 내용에는 판이 없다")
+	void noRevisionForUnpurchasedContent() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		long postId = writePost(creatorToken, "제목 1", "본문 1", 1_000);
+		String readerA = tokenOf(readerWith(5_000));
+		String readerB = tokenOf(readerWith(5_000));
+		send("POST", "/posts/" + postId + "/purchase", null, readerA);
+		update(creatorToken, postId, "제목 2", "본문 2", 1_000);
+		send("POST", "/posts/" + postId + "/purchase", null, readerB);
+
+		update(creatorToken, postId, "제목 3", "본문 3", 1_000);
+		update(creatorToken, postId, "제목 4", "본문 4", 1_000);
+		send("POST", "/posts/" + postId + "/purchase", null, tokenOf(readerWith(5_000)));
+
+		assertThat(jdbc.queryForList("select revision from post_revision where post_id = ? order by revision",
+				Long.class, postId))
+			.containsExactly(1L, 2L, 4L);
+		assertThat(copyOf(postId, "owned-copy", readerA)).isEqualTo(copyBody(postId, 4));
+		assertThat(copyOf(postId, "purchased-copy", readerA)).isEqualTo(copyBody(postId, 1));
+		assertThat(copyOf(postId, "purchased-copy", readerB)).isEqualTo(copyBody(postId, 2));
+	}
+
+	@Test
+	@DisplayName("T25 고친 글을 서로 다른 독자 10명이 동시에 처음 구매")
+	void concurrentFirstPurchasesOfUpdatedPost() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		long postId = writePost(creatorToken, "제목 1", "본문 1", 1_000);
+		String firstReader = tokenOf(readerWith(5_000));
+		send("POST", "/posts/" + postId + "/purchase", null, firstReader);
+		update(creatorToken, postId, "제목 2", "본문 2", 1_000);
+		List<String> readers = new ArrayList<>();
+		for (int i = 0; i < 10; i++) {
+			readers.add(tokenOf(readerWith(5_000)));
+		}
+
+		List<Integer> statuses = purchaseAtOnce(postId, readers).stream().map(HttpResponse::statusCode).toList();
+
+		SoftAssertions.assertSoftly(softly -> {
+			softly.assertThat(statuses).as("응답 상태").containsOnly(200);
+			softly.assertThat(jdbc.queryForObject("select count(*) from post_revision where post_id = ? and revision = 2",
+					Long.class, postId)).as("(글, 2) 판 줄 수").isEqualTo(1);
+			softly.assertThat(revisionCountOf(postId)).as("그 글의 판 줄 수").isEqualTo(2);
+			softly.assertThat(jdbc.queryForObject("select count(*) from purchase where post_id = ?", Long.class, postId))
+				.as("purchase 줄 수").isEqualTo(11);
+			softly.assertThat(jdbc.queryForList("select revision from post_access where post_id = ? order by id",
+					Long.class, postId))
+				.as("post_access가 가리키는 판").containsExactly(1L, 2L, 2L, 2L, 2L, 2L, 2L, 2L, 2L, 2L, 2L);
+		});
+		for (String reader : readers) {
+			assertThat(copyOf(postId, "owned-copy", reader)).isEqualTo(copyBody(postId, 2));
+		}
+		assertThat(copyOf(postId, "owned-copy", firstReader)).isEqualTo(copyBody(postId, 2));
+		assertThat(copyOf(postId, "purchased-copy", firstReader)).isEqualTo(copyBody(postId, 1));
+	}
+
+	// PurchaseTests의 동시 구매와 같은 방법이다. 스레드마다 다른 독자가 래치에서 기다렸다가 한꺼번에 같은 글을 산다.
+	private List<HttpResponse<String>> purchaseAtOnce(long postId, List<String> tokens) throws Exception {
+		CountDownLatch start = new CountDownLatch(1);
+		try (ExecutorService executor = Executors.newFixedThreadPool(tokens.size())) {
+			List<Future<HttpResponse<String>>> futures = new ArrayList<>();
+			for (String token : tokens) {
+				futures.add(executor.submit(() -> {
+					start.await();
+					return send("POST", "/posts/" + postId + "/purchase", null, token);
+				}));
+			}
+			start.countDown();
+			List<HttpResponse<String>> responses = new ArrayList<>();
+			for (Future<HttpResponse<String>> future : futures) {
+				responses.add(future.get());
+			}
+			return responses;
+		}
+	}
+
 	private static void assertNotFound(HttpResponse<String> response) {
 		assertThat(response.statusCode()).isEqualTo(404);
 		assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
@@ -164,6 +278,18 @@ class OwnedCopyTests {
 		assertThat(send("PUT", "/posts/" + postId, """
 			{"title":"%s","body":"%s","price":%d}""".formatted(title, body, price), creatorToken).statusCode())
 			.isEqualTo(200);
+	}
+
+	// 200이 아니면 본문 비교 전에 실패한다.
+	private String copyOf(long postId, String copy, String token) throws Exception {
+		HttpResponse<String> response = send("GET", "/posts/" + postId + "/" + copy, null, token);
+		assertThat(response.statusCode()).as(copy).isEqualTo(200);
+		return response.body();
+	}
+
+	// 테스트의 글은 내용 n의 제목과 본문을 "제목 n", "본문 n"으로 둔다.
+	private static String copyBody(long postId, int n) {
+		return "{\"postId\":%d,\"title\":\"제목 %d\",\"body\":\"본문 %d\"}".formatted(postId, n, n);
 	}
 
 	private long revisionOf(long postId) {
