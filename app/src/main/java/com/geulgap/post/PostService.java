@@ -1,5 +1,8 @@
 package com.geulgap.post;
 
+import java.time.Clock;
+import java.time.Instant;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,12 +22,15 @@ public class PostService {
 
 	private final PostRevisionRepository postRevisions;
 
+	private final Clock clock;
+
 	PostService(PostRepository posts, ChannelRepository channels, PostAccessRepository postAccesses,
-			PostRevisionRepository postRevisions) {
+			PostRevisionRepository postRevisions, Clock clock) {
 		this.posts = posts;
 		this.channels = channels;
 		this.postAccesses = postAccesses;
 		this.postRevisions = postRevisions;
+		this.clock = clock;
 	}
 
 	@Transactional
@@ -61,22 +67,37 @@ public class PostService {
 		if (!postRevisions.existsByPostIdAndRevision(postId, post.getRevision())) {
 			postRevisions.insertIfAbsent(postId, post.getRevision(), post.getTitle(), post.getBody());
 		}
-		postAccesses.save(new PostAccess(readerId, postId, post.getRevision()));
+		postAccesses.save(new PostAccess(readerId, postId, post.getRevision(), post.getChannel().getAccessPeriod()));
 	}
 
 	@Transactional(readOnly = true)
 	OwnedCopyResponse findOwnedCopy(long memberId, long postId) {
-		findAccess(memberId, postId); // 열람 권한이 없으면 여기서 404다.
-		return OwnedCopyResponse.of(postRevisions.findFirstByPostIdOrderByRevisionDesc(postId));
+		PostAccess access = findAccess(memberId, postId); // 열람 권한이 없으면 여기서 404다.
+		Instant expiresAt = expiresAtUnlessExpired(access, postId);
+		return OwnedCopyResponse.of(postRevisions.findFirstByPostIdOrderByRevisionDesc(postId),
+				access.getAccessPeriod(), expiresAt);
 	}
 
 	// 소장본과 순서가 같고 읽는 판만 다르다. 열람 권한 줄에 적힌 번호의 판이다.
 	@Transactional(readOnly = true)
 	OwnedCopyResponse findPurchasedCopy(long memberId, long postId) {
 		PostAccess access = findAccess(memberId, postId);
+		Instant expiresAt = expiresAtUnlessExpired(access, postId);
 		// 열람 권한이 판을 외래 키로 가리켜서 판은 반드시 있다.
 		return OwnedCopyResponse.of(
-				postRevisions.findById(new PostRevision.Key(postId, access.getRevision())).orElseThrow());
+				postRevisions.findById(new PostRevision.Key(postId, access.getRevision())).orElseThrow(),
+				access.getAccessPeriod(), expiresAt);
+	}
+
+	// 기간이 끝나는 시각이 지났으면 410이다. 그 시각부터 못 본다. 지나지 않았으면 그 시각을 준다(없으면 null).
+	private Instant expiresAtUnlessExpired(PostAccess access, long postId) {
+		// 소장본은 삭제된 글도 보여 준다. 삭제 시각이 기간의 기준이라 findByIdAndDeletedAtIsNull이 아니라 findById로 읽는다.
+		Post post = posts.findById(postId).orElseThrow();
+		Instant expiresAt = access.expiresAt(post.getDeletedAt()).orElse(null);
+		if (expiresAt != null && !clock.instant().isBefore(expiresAt)) {
+			throw new ErrorResponseException(HttpStatus.GONE);
+		}
+		return expiresAt;
 	}
 
 	// 열람 권한 줄이 없으면 404다. 없는 글, 구매하지 않은 회원, 그 글의 창작자가 모두 여기서 걸린다.
@@ -108,7 +129,7 @@ public class PostService {
 		return PostResponse.of(post, true);
 	}
 
-	// 줄은 지우지 않는다. 삭제 시각은 뒤에 기간 한정 열람의 기준이 된다.
+	// 줄은 지우지 않는다. 삭제 시각은 기간 한정 열람의 기준이 된다.
 	@Transactional
 	void delete(long memberId, long id) {
 		findOwn(memberId, id).delete();

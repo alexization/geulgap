@@ -91,4 +91,8 @@ class Post {
 		return createdAt;
 	}
 
+	Instant getDeletedAt() {
+		return deletedAt;
+	}
+
 }
