@@ -16,12 +16,16 @@ class PostAccess {
 
 	private Long postId;
 
+	// 산 판의 내용 번호. (postId, revision)이 판을 가리킨다.
+	private long revision;
+
 	protected PostAccess() {
 	}
 
-	PostAccess(Long readerId, Long postId) {
+	PostAccess(Long readerId, Long postId, long revision) {
 		this.readerId = readerId;
 		this.postId = postId;
+		this.revision = revision;
 	}
 
 }

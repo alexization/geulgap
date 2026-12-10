@@ -17,10 +17,14 @@ public class PostService {
 
 	private final PostAccessRepository postAccesses;
 
-	PostService(PostRepository posts, ChannelRepository channels, PostAccessRepository postAccesses) {
+	private final PostRevisionRepository postRevisions;
+
+	PostService(PostRepository posts, ChannelRepository channels, PostAccessRepository postAccesses,
+			PostRevisionRepository postRevisions) {
 		this.posts = posts;
 		this.channels = channels;
 		this.postAccesses = postAccesses;
+		this.postRevisions = postRevisions;
 	}
 
 	@Transactional
@@ -47,9 +51,26 @@ public class PostService {
 	}
 
 	// 구매만 부른다. 구매의 트랜잭션에 합류해서, 구매가 되돌려지면 열람 권한도 같이 되돌려진다.
+	// 판을 열람 권한보다 먼저 저장한다. 열람 권한이 판을 외래 키로 가리킨다.
 	@Transactional
 	public void grantAccess(long readerId, long postId) {
-		postAccesses.save(new PostAccess(readerId, postId));
+		// 구매가 같은 트랜잭션에서 방금 읽은 글이라 영속성 컨텍스트에 있다.
+		Post post = posts.findById(postId).orElseThrow();
+		// 판을 넣는 insert 문은 판이 이미 있으면 그 줄을 트랜잭션이 끝날 때까지 잠근다.
+		// 있는지 먼저 보지 않으면 같은 글을 사는 구매가 전부 그 줄의 락을 기다린다.
+		if (!postRevisions.existsByPostIdAndRevision(postId, post.getRevision())) {
+			postRevisions.insertIfAbsent(postId, post.getRevision(), post.getTitle(), post.getBody());
+		}
+		postAccesses.save(new PostAccess(readerId, postId, post.getRevision()));
+	}
+
+	// 열람 권한 줄이 없으면 404다. 없는 글, 구매하지 않은 회원, 그 글의 창작자가 모두 여기서 걸린다.
+	@Transactional(readOnly = true)
+	OwnedCopyResponse findOwnedCopy(long memberId, long postId) {
+		if (!postAccesses.existsByReaderIdAndPostId(memberId, postId)) {
+			throw new ErrorResponseException(HttpStatus.NOT_FOUND);
+		}
+		return OwnedCopyResponse.of(postRevisions.findFirstByPostIdOrderByRevisionDesc(postId));
 	}
 
 	@Transactional(readOnly = true)

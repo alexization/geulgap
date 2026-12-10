@@ -31,6 +31,9 @@ class Post {
 
 	private long price;
 
+	// 제목이나 본문이 바뀌는 수정마다 1씩 오른다. 구매는 이 번호의 판을 가리킨다.
+	private long revision = 1;
+
 	private Instant createdAt;
 
 	private Instant deletedAt;
@@ -48,6 +51,9 @@ class Post {
 	}
 
 	void update(String title, String body, long price) {
+		if (!this.title.equals(title) || !this.body.equals(body)) {
+			revision++;
+		}
 		this.title = title;
 		this.body = body;
 		this.price = price;
@@ -75,6 +81,10 @@ class Post {
 
 	long getPrice() {
 		return price;
+	}
+
+	long getRevision() {
+		return revision;
 	}
 
 	Instant getCreatedAt() {
