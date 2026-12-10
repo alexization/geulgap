@@ -58,4 +58,11 @@ class PurchaseService {
 		return purchase;
 	}
 
+	// 커서가 없는 첫 페이지는 커서가 가장 큰 수인 것으로 다뤄, 커서가 있을 때와 같은 쿼리를 쓴다.
+	@Transactional(readOnly = true)
+	LibraryResponse library(long readerId, Long cursor) {
+		return LibraryResponse.of(purchases.findByReaderIdAndIdLessThanOrderByIdDesc(
+				readerId, cursor == null ? Long.MAX_VALUE : cursor, LibraryResponse.QUERY_LIMIT));
+	}
+
 }
