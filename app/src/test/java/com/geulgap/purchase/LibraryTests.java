@@ -8,7 +8,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +20,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,6 +36,8 @@ import org.springframework.jdbc.support.KeyHolder;
 import com.geulgap.TestcontainersConfiguration;
 import com.geulgap.auth.AccessTokenIssuer;
 
+import jakarta.persistence.EntityManagerFactory;
+
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
 class LibraryTests {
@@ -43,6 +50,9 @@ class LibraryTests {
 
 	@Autowired
 	AccessTokenIssuer accessTokenIssuer;
+
+	@Autowired
+	EntityManagerFactory entityManagerFactory;
 
 	@Value("${local.server.port}")
 	int port;
@@ -209,6 +219,132 @@ class LibraryTests {
 			.noneMatch(e -> e.contains("Using filesort"));
 	}
 
+	@Test
+	@DisplayName("T6 구매 뒤 글이 삭제됨(보관함)")
+	void keepsDeletedPost() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		long channelId = openChannel(creatorToken, "채널", "PERMANENT");
+		long postId = writePost(creatorToken, "제목 1", 100);
+		String readerToken = readerToken(1_000);
+		String purchase = purchaseBody(readerToken, postId);
+
+		delete(creatorToken, postId);
+
+		assertThat(longsOf(send("GET", "/posts", null, null).body(), "\"id\":(\\d+),")).doesNotContain(postId);
+		assertThat(libraryOf(readerToken)).isEqualTo(page(item(purchase, "제목 1", channelId, "채널", "PERMANENT", null)));
+	}
+
+	@Test
+	@DisplayName("보관함의 한 항목에는 아홉 칸만 있고 본문이 없다")
+	void showsNineFieldsWithoutBody() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		long channelId = openChannel(creatorToken, "채널", "PERMANENT");
+		long postId = writePost(creatorToken, "제목 1", 100);
+		String readerToken = readerToken(1_000);
+		String purchase = purchaseBody(readerToken, postId);
+
+		updatePost(creatorToken, postId, "제목 1", 300);
+
+		// 가격은 산 때의 100, purchasedAt은 구매 응답의 createdAt이다.
+		assertThat(libraryOf(readerToken)).isEqualTo(page(item(purchase, "제목 1", channelId, "채널", "PERMANENT", null)));
+	}
+
+	@Test
+	@DisplayName("기간 한정으로 산 글이 삭제되면 보관함의 expiresAt이 삭제 시각 + 14일이다")
+	void showsExpiresAtOfDeletedLimitedPost() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		long channelId = openChannel(creatorToken, "채널", "LIMITED");
+		long postId = writePost(creatorToken, "제목 1", 100);
+		String readerToken = readerToken(1_000);
+		String purchase = purchaseBody(readerToken, postId);
+
+		assertThat(libraryOf(readerToken)).isEqualTo(page(item(purchase, "제목 1", channelId, "채널", "LIMITED", null)));
+
+		delete(creatorToken, postId);
+
+		assertThat(libraryOf(readerToken)).isEqualTo(page(item(purchase, "제목 1", channelId, "채널", "LIMITED",
+				deletedAtOf(postId).plus(Duration.ofDays(14)))));
+	}
+
+	@Test
+	@DisplayName("기간이 지난 글도 보관함에 남는다")
+	void keepsExpiredPost() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		long channelId = openChannel(creatorToken, "채널", "LIMITED");
+		long postId = writePost(creatorToken, "제목 1", 100);
+		String readerToken = readerToken(1_000);
+		String purchase = purchaseBody(readerToken, postId);
+		delete(creatorToken, postId);
+		jdbc.update("update post set deleted_at = utc_timestamp(6) - interval 15 day where id = ?", postId);
+		Instant expiresAt = deletedAtOf(postId).plus(Duration.ofDays(14));
+
+		assertThat(expiresAt).isBefore(Instant.now());
+		assertThat(libraryOf(readerToken))
+			.isEqualTo(page(item(purchase, "제목 1", channelId, "채널", "LIMITED", expiresAt)));
+		assertThat(send("GET", "/posts/" + postId + "/owned-copy", null, readerToken).statusCode()).isEqualTo(410);
+	}
+
+	@Test
+	@DisplayName("보관함의 제목은 소장본의 제목이다")
+	void showsTitleOfOwnedCopy() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		long channelId = openChannel(creatorToken, "채널", "PERMANENT");
+		long postId = writePost(creatorToken, "제목 1", 100);
+		String readerA = readerToken(1_000);
+		String readerB = readerToken(1_000);
+		String purchaseA = purchaseBody(readerA, postId);
+
+		updatePost(creatorToken, postId, "제목 2", 100);
+
+		assertThat(libraryOf(readerA)).isEqualTo(page(item(purchaseA, "제목 1", channelId, "채널", "PERMANENT", null)));
+
+		String purchaseB = purchaseBody(readerB, postId);
+
+		// 판이 둘이어도 A의 항목은 하나다.
+		assertThat(libraryOf(readerA)).isEqualTo(page(item(purchaseA, "제목 2", channelId, "채널", "PERMANENT", null)));
+		assertThat(libraryOf(readerB)).isEqualTo(page(item(purchaseB, "제목 2", channelId, "채널", "PERMANENT", null)));
+	}
+
+	@Test
+	@DisplayName("열람 기간은 구매 시점의 값이고 채널 이름은 지금 이름이다")
+	void showsAccessPeriodAtPurchaseAndCurrentChannelName() throws Exception {
+		String creatorToken = tokenOf(signUp());
+		long channelId = openChannel(creatorToken, "채널", "PERMANENT");
+		long postId = writePost(creatorToken, "제목 1", 100);
+		String readerToken = readerToken(1_000);
+		String purchase = purchaseBody(readerToken, postId);
+
+		assertThat(send("PUT", "/channels/" + channelId, """
+			{"name":"새 이름","accessPeriod":"LIMITED"}""", creatorToken).statusCode()).isEqualTo(200);
+
+		assertThat(libraryOf(readerToken))
+			.isEqualTo(page(item(purchase, "제목 1", channelId, "새 이름", "PERMANENT", null)));
+	}
+
+	@Test
+	@DisplayName("서로 다른 채널의 글 20개를 산 독자의 보관함은 쿼리가 2번이다. 구매가 없는 독자의 보관함은 1번이다")
+	void countsQueries() throws Exception {
+		String readerToken = readerToken(10_000);
+		for (int i = 0; i < 20; i++) {
+			String creatorToken = tokenOf(signUp());
+			openChannel(creatorToken, "채널 " + i, "PERMANENT");
+			purchase(readerToken, writePost(creatorToken, "제목 " + i, 100));
+		}
+		String emptyToken = readerToken(0);
+
+		Statistics statistics = clearedStatistics();
+		String body = libraryOf(readerToken);
+		long queries = statistics.getPrepareStatementCount();
+
+		assertThat(purchaseIdsOf(body)).hasSize(20);
+		assertThat(queries).isEqualTo(2);
+
+		statistics = clearedStatistics();
+		libraryOf(emptyToken);
+
+		assertThat(statistics.getPrepareStatementCount()).isEqualTo(1);
+	}
+
 	static final String LIST_SQL = "select p1_0.id,p1_0.created_at,p1_0.creator_id,p1_0.post_id,p1_0.price,p1_0.reader_id "
 			+ "from purchase p1_0 where p1_0.reader_id=? and p1_0.id<? order by p1_0.id desc limit ?";
 
@@ -228,6 +364,73 @@ class LibraryTests {
 			return statement;
 		}, keys);
 		return keys.getKey().longValue();
+	}
+
+	// 항목 하나의 기대값. 구매 응답에서 구매 id, 글 id, 가격, 구매 시각을 옮긴다.
+	private static String item(String purchaseBody, String title, long channelId, String channelName,
+			String accessPeriod, Instant expiresAt) {
+		Matcher purchase = Pattern.compile("^\\{\"id\":(\\d+),\"postId\":(\\d+),\"price\":(\\d+),\"createdAt\":(\"[^\"]+\")}$")
+			.matcher(purchaseBody);
+		assertThat(purchase.find()).as("구매 응답이 아님: %s", purchaseBody).isTrue();
+		return ("{\"purchaseId\":%s,\"postId\":%s,\"title\":\"%s\",\"channelId\":%d,\"channelName\":\"%s\","
+				+ "\"price\":%s,\"purchasedAt\":%s,\"accessPeriod\":\"%s\",\"expiresAt\":%s}")
+			.formatted(purchase.group(1), purchase.group(2), title, channelId, channelName, purchase.group(3),
+					purchase.group(4), accessPeriod, expiresAt == null ? "null" : "\"" + expiresAt + "\"");
+	}
+
+	private static String page(String... items) {
+		return "{\"items\":[" + String.join(",", items) + "],\"nextCursor\":null}";
+	}
+
+	private String libraryOf(String token) throws Exception {
+		HttpResponse<String> response = send("GET", "/library", null, token);
+		assertThat(response.statusCode()).isEqualTo(200);
+		return response.body();
+	}
+
+	private String purchaseBody(String readerToken, long postId) throws Exception {
+		HttpResponse<String> response = send("POST", "/posts/" + postId + "/purchase", null, readerToken);
+		assertThat(response.statusCode()).isEqualTo(200);
+		return response.body();
+	}
+
+	private String readerToken(long balance) throws Exception {
+		long readerId = signUp();
+		addCharge(readerId, balance);
+		return tokenOf(readerId);
+	}
+
+	private long openChannel(String creatorToken, String name, String accessPeriod) throws Exception {
+		return idOf(send("POST", "/channels", """
+			{"name":"%s","accessPeriod":"%s"}""".formatted(name, accessPeriod), creatorToken).body());
+	}
+
+	private long writePost(String creatorToken, String title, long price) throws Exception {
+		return idOf(send("POST", "/posts", """
+			{"title":"%s","body":"본문","price":%d}""".formatted(title, price), creatorToken).body());
+	}
+
+	private void updatePost(String creatorToken, long postId, String title, long price) throws Exception {
+		assertThat(send("PUT", "/posts/" + postId, """
+			{"title":"%s","body":"본문","price":%d}""".formatted(title, price), creatorToken).statusCode()).isEqualTo(200);
+	}
+
+	// 시각은 UTC로 저장된다.
+	private Instant deletedAtOf(long postId) {
+		return jdbc.queryForObject("select deleted_at from post where id = ?", LocalDateTime.class, postId)
+			.toInstant(ZoneOffset.UTC);
+	}
+
+	// 통계는 SessionFactory 전체의 누적값이다. 테스트가 차례로 돌아서 비운 뒤의 요청 하나만 잡힌다.
+	private Statistics clearedStatistics() {
+		Statistics statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+		statistics.setStatisticsEnabled(true);
+		statistics.clear();
+		return statistics;
+	}
+
+	private void delete(String creatorToken, long postId) throws Exception {
+		assertThat(send("DELETE", "/posts/" + postId, null, creatorToken).statusCode()).isEqualTo(204);
 	}
 
 	private long purchase(String readerToken, long postId) throws Exception {

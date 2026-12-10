@@ -53,6 +53,10 @@ class PostAccess {
 		return Optional.of(postDeletedAt.plus(LIMITED_PERIOD));
 	}
 
+	Long getPostId() {
+		return postId;
+	}
+
 	long getRevision() {
 		return revision;
 	}

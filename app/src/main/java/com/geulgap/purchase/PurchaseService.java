@@ -1,6 +1,10 @@
 package com.geulgap.purchase;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -10,6 +14,7 @@ import org.springframework.web.ErrorResponseException;
 import com.geulgap.point.MemberPointRepository;
 import com.geulgap.point.PointHistoryType;
 import com.geulgap.point.PointService;
+import com.geulgap.post.PostForLibrary;
 import com.geulgap.post.PostForPurchase;
 import com.geulgap.post.PostService;
 
@@ -61,8 +66,14 @@ class PurchaseService {
 	// 커서가 없는 첫 페이지는 커서가 가장 큰 수인 것으로 다뤄, 커서가 있을 때와 같은 쿼리를 쓴다.
 	@Transactional(readOnly = true)
 	LibraryResponse library(long readerId, Long cursor) {
-		return LibraryResponse.of(purchases.findByReaderIdAndIdLessThanOrderByIdDesc(
-				readerId, cursor == null ? Long.MAX_VALUE : cursor, LibraryResponse.QUERY_LIMIT));
+		List<Purchase> rows = purchases.findByReaderIdAndIdLessThanOrderByIdDesc(
+				readerId, cursor == null ? Long.MAX_VALUE : cursor, LibraryResponse.QUERY_LIMIT);
+		List<Purchase> page = LibraryResponse.page(rows);
+		// 구매가 없으면 글 정보를 묻지 않는다. 구매한 글마다 열람 권한과 판이 있어 글 id마다 정확히 하나가 온다.
+		Map<Long, PostForLibrary> posts = page.isEmpty() ? Map.of()
+				: postService.findForLibrary(readerId, page.stream().map(Purchase::getPostId).toList()).stream()
+					.collect(Collectors.toMap(PostForLibrary::postId, Function.identity()));
+		return LibraryResponse.of(rows, posts);
 	}
 
 }
