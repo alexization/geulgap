@@ -3,6 +3,8 @@ package com.geulgap.post;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -54,7 +56,7 @@ public class PostService {
 	public PostForPurchase findForPurchase(long id) {
 		Post post = posts.findByIdAndDeletedAtIsNull(id)
 			.orElseThrow(() -> new ErrorResponseException(HttpStatus.NOT_FOUND));
-		return new PostForPurchase(post.getPrice(), post.getChannel().getCreatorId());
+		return new PostForPurchase(post.getPrice(), post.getChannel().getCreatorId(), post.getTitle());
 	}
 
 	// 구매만 부른다. 구매의 트랜잭션에 합류해서, 구매가 되돌려지면 열람 권한도 같이 되돌려진다.
@@ -86,6 +88,13 @@ public class PostService {
 			.map(row -> new PostForLibrary(row.access().getPostId(), row.title(), row.channelId(), row.channelName(),
 					row.access().getAccessPeriod(), row.access().expiresAt(row.postDeletedAt()).orElse(null)))
 			.toList();
+	}
+
+	// 판매 통계만 부른다. 글 id에서 제목으로 가는 Map이다. 삭제된 글의 제목도 준다.
+	@Transactional(readOnly = true)
+	public Map<Long, String> findTitles(List<Long> postIds) {
+		return posts.findTitles(postIds).stream()
+			.collect(Collectors.toMap(PostRepository.TitleRow::id, PostRepository.TitleRow::title));
 	}
 
 	// 소장본과 순서가 같고 읽는 판만 다르다. 열람 권한 줄에 적힌 번호의 판이다.

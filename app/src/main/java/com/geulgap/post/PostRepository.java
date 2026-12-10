@@ -23,4 +23,11 @@ interface PostRepository extends JpaRepository<Post, Long> {
 			where p.channel.id = :channelId and p.deletedAt is null and p.id < :cursor order by p.id desc""")
 	List<Post> findPageByChannel(long channelId, long cursor, Limit limit);
 
+	// 글 엔티티로 읽지 않는다(본문이 따라온다). 통계는 삭제된 글의 제목도 보여 주므로 deletedAt 조건이 없다.
+	@Query("select p.id, p.title from Post p where p.id in :ids")
+	List<TitleRow> findTitles(List<Long> ids);
+
+	record TitleRow(Long id, String title) {
+	}
+
 }

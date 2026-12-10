@@ -28,6 +28,14 @@ curl -X PUT localhost:8081/behavior -H 'Content-Type: application/json' \
 curl -X PUT localhost:8081/behavior -H 'Content-Type: application/json' \
   -d '{"pg": {"declineRate": 1}}'
 
+# 발송 지연 켜기: 발송을 받아 로그를 남기고 0.5초 뒤에 응답한다
+curl -X PUT localhost:8081/behavior -H 'Content-Type: application/json' \
+  -d '{"sender": {"delayMs": 500}}'
+
+# 발송 실패 켜기: 발송 요청을 전부 500으로 끝낸다
+curl -X PUT localhost:8081/behavior -H 'Content-Type: application/json' \
+  -d '{"sender": {"errorRate": 1}}'
+
 # 초기화: 전부 0으로 되돌린다
 curl -X PUT localhost:8081/behavior -H 'Content-Type: application/json' -d '{}'
 ```
@@ -249,6 +257,65 @@ curl localhost:8080/library -H "Authorization: Bearer $WRITER"
 ```
 
 다음 페이지는 응답의 `nextCursor`를 `cursor`로 보내 받는다(`GET /library?cursor=41`). `nextCursor`가 null이면 마지막 페이지다. 기간 한정으로 산 글이 삭제되면 그 항목의 `expiresAt`에 볼 수 있는 기간이 끝나는 시각이 오고, 그 시각이 지나도 항목은 보관함에 남는다(소장본은 410). 기간이 지났는지는 클라이언트가 `expiresAt`과 지금 시각을 견줘 판단한다.
+
+### 판매 알림과 판매 통계
+
+글이 팔리면 그 글의 창작자에게 판매 알림이 하나 생기고, 글별, 창작자별 판매 통계가 올라간다. 창작자는 `GET /notifications`로 받은 판매 알림을 최근 순서로 20개씩 보고, `GET /stats/sales`로 누적 판매 건수와 금액을 전체와 글별로 본다. 알림의 문장은 산 시점의 제목과 가격으로 만들어 저장한 것이라 글을 고쳐도 그대로이고, 통계의 제목은 글의 지금 제목이다. 삭제된 글의 통계도 남는다. 위에 이어서:
+
+```sh
+# 창작자가 받은 판매 알림: 글 1이 두 번 팔렸다. 두 번째는 제목을 고친 뒤에 팔렸다
+curl localhost:8080/notifications -H "Authorization: Bearer $WRITER"
+# {"notifications":[{"id":2,"message":"'고친 제목' 글이 1000포인트에 구매됐습니다","purchaseId":3,"createdAt":"..."},
+#                   {"id":1,"message":"'첫 유료 글' 글이 1000포인트에 구매됐습니다","purchaseId":1,"createdAt":"..."}],"nextCursor":null}
+
+# 창작자의 판매 통계: 삭제된 글 1도 남아 있다
+curl localhost:8080/stats/sales -H "Authorization: Bearer $WRITER"
+# {"count":2,"amount":2000,"posts":[{"postId":1,"title":"고친 제목","count":2,"amount":2000}],"nextCursor":null}
+
+# 창작자가 1,000원짜리 글을 하나 더 쓴다
+curl -X POST localhost:8080/posts -H "Authorization: Bearer $WRITER" \
+  -H 'Content-Type: application/json' -d '{"title":"새 글","body":"본문입니다","price":1000}'
+# {"id":4,"channelId":1,"title":"새 글","price":1000,"body":"본문입니다","createdAt":"..."}
+
+# 발송 실패를 켜고 사면 502다. 잔액과 보관함은 그대로다
+curl -X PUT localhost:8081/behavior -H 'Content-Type: application/json' \
+  -d '{"sender": {"errorRate": 1}}'
+curl -X POST localhost:8080/posts/4/purchase -H "Authorization: Bearer $TOKEN"
+# {"instance":"/posts/4/purchase","status":502,"title":"Bad Gateway"}
+curl localhost:8080/points -H "Authorization: Bearer $TOKEN"
+# {"balance":9000}
+curl localhost:8080/library -H "Authorization: Bearer $TOKEN"
+# {"items":[{"purchaseId":1,"postId":1,"title":"고친 제목","channelId":1,"channelName":"글쓴이의 채널","price":1000,
+#            "purchasedAt":"...","accessPeriod":"PERMANENT","expiresAt":null}],"nextCursor":null}
+
+# 발송 지연 0.5초를 켜고 사면(발송 실패는 꺼진다) 산다. 끝 줄의 걸린 시간(초)이 0.5보다 크다
+curl -X PUT localhost:8081/behavior -H 'Content-Type: application/json' \
+  -d '{"sender": {"delayMs": 500}}'
+curl -X POST localhost:8080/posts/4/purchase -H "Authorization: Bearer $TOKEN" -w '\n%{time_total}\n'
+# {"id":5,"postId":4,"price":1000,"createdAt":"..."}
+# (걸린 시간)
+
+# 알림과 통계에 새 글이 더해졌다
+curl localhost:8080/notifications -H "Authorization: Bearer $WRITER"
+# {"notifications":[{"id":4,"message":"'새 글' 글이 1000포인트에 구매됐습니다","purchaseId":5,"createdAt":"..."},
+#                   {"id":2,"message":"'고친 제목' 글이 1000포인트에 구매됐습니다","purchaseId":3,"createdAt":"..."},
+#                   {"id":1,"message":"'첫 유료 글' 글이 1000포인트에 구매됐습니다","purchaseId":1,"createdAt":"..."}],"nextCursor":null}
+curl localhost:8080/stats/sales -H "Authorization: Bearer $WRITER"
+# {"count":3,"amount":3000,"posts":[{"postId":4,"title":"새 글","count":1,"amount":1000},
+#                                   {"postId":1,"title":"고친 제목","count":2,"amount":2000}],"nextCursor":null}
+
+# 설정을 초기화한다
+curl -X PUT localhost:8081/behavior -H 'Content-Type: application/json' -d '{}'
+```
+
+`mock-external`의 로그에는 성공한 발송마다 `판매 알림 recipientId=1 message='새 글' 글이 1000포인트에 구매됐습니다`처럼 찍힌다. 알림 목록은 알림 id 내림차순, 글별 통계는 글 id 내림차순이고, 둘 다 보관함처럼 응답의 `nextCursor`를 `cursor`로 보내 다음 페이지를 받는다.
+
+구매는 같은 트랜잭션 안에서 판매 알림을 저장하고 모의 발송을 부른 뒤 통계를 올리고, 그다음에 커밋한다. 그래서 지금은 두 가지가 이렇게 동작한다.
+
+- 발송이 실패하면 구매가 되돌아간다. 발송이 4xx나 5xx로 끝나거나, 연결이 안 되거나, 3초 안에 답하지 않으면 구매, 포인트 차감, 열람 권한, 알림이 전부 되돌려지고 502로 답한다. 다시 시도하지 않는다. 502를 받은 독자는 포인트가 빠지지 않았으니 다시 사면 된다.
+- 발송이 걸리는 만큼 구매가 느려진다. 구매는 발송의 응답을 기다린 뒤에 답하고, 그동안 독자의 포인트 줄을 잠근 채로 있다.
+
+둘 다 일부러 이렇게 두었다. 알림과 통계를 구매와 같은 트랜잭션에 넣었을 때 무슨 일이 생기는지를 테스트로 고정해 두고, 구매 뒤 처리를 구매에서 떼어 낼 때 무엇이 달라지는지를 같은 테스트와 측정으로 보이기 위해서다.
 
 ## 테스트
 
