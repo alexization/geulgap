@@ -1,7 +1,11 @@
 package com.geulgap.purchase;
 
+import java.util.Optional;
+
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.ErrorResponseException;
 
 import com.geulgap.point.MemberPointRepository;
 import com.geulgap.point.PointHistoryType;
@@ -28,15 +32,29 @@ class PurchaseService {
 		this.pointService = pointService;
 	}
 
-	// 글 정보 읽기, 구매 저장, 잔액 차감이 한 트랜잭션이다. 잔액이 모자라면 구매 줄도 같이 되돌려진다.
+	// 이미 구매한 글이면 그 구매를 돌려주고 포인트를 빼지 않는다.
+	// 글 정보 읽기, 구매 저장, 잔액 차감, 열람 권한 부여가 한 트랜잭션이다. 잔액이 모자라면 구매 줄도 같이 되돌려진다.
 	@Transactional
 	Purchase purchase(long readerId, long postId) {
 		// 트랜잭션의 첫 문장이어야 한다. 락보다 먼저 일반 조회를 하면 그 시점의 데이터를 트랜잭션이 끝날 때까지 본다.
 		// 같은 독자의 구매는 여기서 차례로 줄을 서고, 앞 구매가 커밋한 뒤의 데이터를 보고 시작한다. 읽은 값은 쓰지 않는다.
 		memberPoints.findForUpdate(readerId);
+		// 글 조회보다 먼저 본다. 구매한 글이 그사이 삭제되거나 무료로 바뀌어도 다시 온 요청은 첫 결과를 받는다.
+		Optional<Purchase> purchased = purchases.findByReaderIdAndPostId(readerId, postId);
+		if (purchased.isPresent()) {
+			return purchased.get();
+		}
 		PostForPurchase post = postService.findForPurchase(postId);
+		// 자기 글을 먼저 본다. 자기 무료 글은 403이다.
+		if (post.creatorId() == readerId) {
+			throw new ErrorResponseException(HttpStatus.FORBIDDEN);
+		}
+		if (post.price() == 0) {
+			throw new ErrorResponseException(HttpStatus.CONFLICT);
+		}
 		Purchase purchase = purchases.save(new Purchase(readerId, postId, post.price(), post.creatorId()));
 		pointService.change(readerId, PointHistoryType.PURCHASE, -post.price(), purchase.getId());
+		postService.grantAccess(readerId, postId);
 		return purchase;
 	}
 

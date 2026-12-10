@@ -15,9 +15,12 @@ public class PostService {
 
 	private final ChannelRepository channels;
 
-	PostService(PostRepository posts, ChannelRepository channels) {
+	private final PostAccessRepository postAccesses;
+
+	PostService(PostRepository posts, ChannelRepository channels, PostAccessRepository postAccesses) {
 		this.posts = posts;
 		this.channels = channels;
+		this.postAccesses = postAccesses;
 	}
 
 	@Transactional
@@ -41,6 +44,12 @@ public class PostService {
 		Post post = posts.findByIdAndDeletedAtIsNull(id)
 			.orElseThrow(() -> new ErrorResponseException(HttpStatus.NOT_FOUND));
 		return new PostForPurchase(post.getPrice(), post.getChannel().getCreatorId());
+	}
+
+	// 구매만 부른다. 구매의 트랜잭션에 합류해서, 구매가 되돌려지면 열람 권한도 같이 되돌려진다.
+	@Transactional
+	public void grantAccess(long readerId, long postId) {
+		postAccesses.save(new PostAccess(readerId, postId));
 	}
 
 	@Transactional(readOnly = true)
@@ -88,8 +97,10 @@ public class PostService {
 	}
 
 	// 이 요청이 본문을 볼 수 있는가를 정하는 유일한 곳. memberId는 토큰 없는 요청이면 null이다.
+	// 무료 글과 창작자를 먼저 봐서, 열람 권한 쿼리는 로그인한 회원이 남의 유료 글을 볼 때만 나간다.
 	private boolean canReadBody(Post post, Long memberId) {
-		return post.getPrice() == 0 || post.getChannel().getCreatorId().equals(memberId);
+		return post.getPrice() == 0 || post.getChannel().getCreatorId().equals(memberId)
+				|| (memberId != null && postAccesses.existsByReaderIdAndPostId(memberId, post.getId()));
 	}
 
 }
