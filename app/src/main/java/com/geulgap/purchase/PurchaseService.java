@@ -17,6 +17,7 @@ import com.geulgap.point.PointService;
 import com.geulgap.post.PostForLibrary;
 import com.geulgap.post.PostForPurchase;
 import com.geulgap.post.PostService;
+import com.geulgap.stats.SalesStatService;
 
 @Service
 class PurchaseService {
@@ -29,16 +30,19 @@ class PurchaseService {
 
 	private final PointService pointService;
 
+	private final SalesStatService salesStatService;
+
 	PurchaseService(PurchaseRepository purchases, MemberPointRepository memberPoints, PostService postService,
-			PointService pointService) {
+			PointService pointService, SalesStatService salesStatService) {
 		this.purchases = purchases;
 		this.memberPoints = memberPoints;
 		this.postService = postService;
 		this.pointService = pointService;
+		this.salesStatService = salesStatService;
 	}
 
 	// 이미 구매한 글이면 그 구매를 돌려주고 포인트를 빼지 않는다.
-	// 글 정보 읽기, 구매 저장, 잔액 차감, 열람 권한 부여가 한 트랜잭션이다. 잔액이 모자라면 구매 줄도 같이 되돌려진다.
+	// 글 정보 읽기, 구매 저장, 잔액 차감, 열람 권한 부여, 판매 통계 갱신이 한 트랜잭션이다. 잔액이 모자라면 구매 줄도 같이 되돌려진다.
 	@Transactional
 	Purchase purchase(long readerId, long postId) {
 		// 트랜잭션의 첫 문장이어야 한다. 락보다 먼저 일반 조회를 하면 그 시점의 데이터를 트랜잭션이 끝날 때까지 본다.
@@ -60,6 +64,7 @@ class PurchaseService {
 		Purchase purchase = purchases.save(new Purchase(readerId, postId, post.price(), post.creatorId()));
 		pointService.change(readerId, PointHistoryType.PURCHASE, -post.price(), purchase.getId());
 		postService.grantAccess(readerId, postId);
+		salesStatService.record(postId, post.creatorId(), post.price());
 		return purchase;
 	}
 
