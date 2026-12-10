@@ -1,7 +1,9 @@
 package com.geulgap.purchase;
 
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.geulgap.auth.CurrentMemberId;
@@ -19,6 +21,12 @@ class PurchaseController {
 	@PostMapping("/posts/{id}/purchase")
 	PurchaseResponse purchase(@CurrentMemberId Long memberId, @PathVariable long id) {
 		return PurchaseResponse.from(purchaseService.purchase(memberId, id));
+	}
+
+	// 요청한 독자의 구매를 최근에 구매한 순서로 준다. 숫자가 아닌 cursor는 타입 변환에 실패해 400이 된다.
+	@GetMapping("/library")
+	LibraryResponse library(@CurrentMemberId Long memberId, @RequestParam(required = false) Long cursor) {
+		return purchaseService.library(memberId, cursor);
 	}
 
 }

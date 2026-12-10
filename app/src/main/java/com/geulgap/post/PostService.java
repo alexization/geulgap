@@ -2,6 +2,7 @@ package com.geulgap.post;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -76,6 +77,15 @@ public class PostService {
 		Instant expiresAt = expiresAtUnlessExpired(access, postId);
 		return OwnedCopyResponse.of(postRevisions.findFirstByPostIdOrderByRevisionDesc(postId),
 				access.getAccessPeriod(), expiresAt);
+	}
+
+	// 보관함만 부른다. 보관함의 트랜잭션에 합류한다. 글 id마다 하나씩 돌려준다(순서는 정하지 않는다).
+	@Transactional(readOnly = true)
+	public List<PostForLibrary> findForLibrary(long readerId, List<Long> postIds) {
+		return postAccesses.findForLibrary(readerId, postIds).stream()
+			.map(row -> new PostForLibrary(row.access().getPostId(), row.title(), row.channelId(), row.channelName(),
+					row.access().getAccessPeriod(), row.access().expiresAt(row.postDeletedAt()).orElse(null)))
+			.toList();
 	}
 
 	// 소장본과 순서가 같고 읽는 판만 다르다. 열람 권한 줄에 적힌 번호의 판이다.

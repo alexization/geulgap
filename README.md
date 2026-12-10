@@ -224,6 +224,32 @@ curl localhost:8080/posts/1/owned-copy -H "Authorization: Bearer $WRITER"
 
 이 채널은 열람 기간이 계속 제공(`PERMANENT`)이라 글이 삭제된 뒤에도 소장본을 계속 본다. 채널이 기간 한정(`LIMITED`)일 때 산 독자는 글이 삭제된 시각부터 14일 동안만 보고, 그동안 응답의 `expiresAt`에 볼 수 있는 기간이 끝나는 시각이 온다. 그 시각부터는 소장본과 구매본이 410이다. 14일은 손으로 기다릴 수 없어서 이 410은 위처럼 따라 해 볼 수 없고, `OwnedCopyTests`가 테스트용 시계로 확인한다. 구매에 적용되는 열람 기간은 산 시점의 채널 설정이라, 산 뒤에 창작자가 채널 설정을 바꿔도 이미 산 독자에게는 바뀌지 않는다. 소장본을 구매마다 복사하지 않고 글의 판으로 저장하는 이유는 `docs/adr/0006-owned-copy-as-post-revision.md`에 있다.
 
+### 보관함
+
+독자는 `GET /library`로 자기가 구매한 글을 최근에 구매한 순서로 20개씩 본다. 항목에는 소장본의 제목, 채널, 구매 시점의 가격과 열람 기간이 있고 본문은 없다. 창작자가 글을 삭제해도 항목이 남아서, 글 목록에서 빠진 글도 보관함의 `postId`로 소장본을 연다. 위에 이어서(글 1은 삭제됐다):
+
+```sh
+# 글 목록에는 삭제된 글 1이 없다
+curl localhost:8080/posts
+# {"posts":[{"id":3,"channelId":1,"channelName":"글쓴이의 채널","title":"무료 글","price":0,"createdAt":"..."},
+#           {"id":2,"channelId":1,"channelName":"글쓴이의 채널","title":"비싼 글","price":10000,"createdAt":"..."}],"nextCursor":null}
+
+# 독자의 보관함에는 글 1이 남아 있다. 제목은 소장본의 제목이라, 다른 회원이 고친 글을 산 뒤의 "고친 제목"이다
+curl localhost:8080/library -H "Authorization: Bearer $TOKEN"
+# {"items":[{"purchaseId":1,"postId":1,"title":"고친 제목","channelId":1,"channelName":"글쓴이의 채널","price":1000,
+#            "purchasedAt":"...","accessPeriod":"PERMANENT","expiresAt":null}],"nextCursor":null}
+
+# 항목의 postId로 소장본을 연다
+curl localhost:8080/posts/1/owned-copy -H "Authorization: Bearer $TOKEN"
+# {"postId":1,"title":"고친 제목","body":"지웠습니다","accessPeriod":"PERMANENT","expiresAt":null}
+
+# 산 글이 없는 회원의 보관함은 빈 목록이다
+curl localhost:8080/library -H "Authorization: Bearer $WRITER"
+# {"items":[],"nextCursor":null}
+```
+
+다음 페이지는 응답의 `nextCursor`를 `cursor`로 보내 받는다(`GET /library?cursor=41`). `nextCursor`가 null이면 마지막 페이지다. 기간 한정으로 산 글이 삭제되면 그 항목의 `expiresAt`에 볼 수 있는 기간이 끝나는 시각이 오고, 그 시각이 지나도 항목은 보관함에 남는다(소장본은 410). 기간이 지났는지는 클라이언트가 `expiresAt`과 지금 시각을 견줘 판단한다.
+
 ## 테스트
 
 ```sh
