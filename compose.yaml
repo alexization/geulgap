@@ -27,7 +27,7 @@ services:
       PG_BASE_URL: http://mock-external:8081
       SENDER_BASE_URL: http://mock-external:8081
     ports:
-      - "8080:8080"
+      - "${APP_BIND:-8080}:8080"
     depends_on:
       mysql:
         condition: service_healthy
@@ -38,7 +38,7 @@ services:
       args:
         MODULE: mock-external
     ports:
-      - "8081:8081"
+      - "${MOCK_EXTERNAL_BIND:-8081}:8081"
 
 volumes:
   mysql-data:
