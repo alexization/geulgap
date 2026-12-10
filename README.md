@@ -165,7 +165,64 @@ curl -X POST localhost:8080/posts/1/purchase -H "Authorization: Bearer $WRITER"
 
 같은 독자의 구매가 동시에 여러 개 와도 잔액이 맞도록 구매는 포인트 줄을 잠그고 차감한다. 왜 이 방법을 골랐는지는 `docs/adr/0004-concurrent-purchase-balance.md`에 있다. 같은 글의 구매 요청이 두 번 오면 두 번째에는 처음 구매를 그대로 돌려준다. 이유와 실험 결과는 `docs/adr/0005-duplicate-requests.md`에 있다.
 
-한계: 구매한 독자가 보는 것은 글의 지금 본문이고, 글이 삭제되면 구매한 독자도 볼 수 없다(글 상세가 404다).
+### 소장본과 구매본
+
+글 상세는 글의 지금 내용이다. 구매한 독자는 그와 따로 소장본(`GET /posts/{id}/owned-copy`)과 구매본(`GET /posts/{id}/purchased-copy`)을 본다. 소장본은 그 글을 산 독자들이 같이 보는 사본이다. 창작자가 글을 고쳐도 그대로이고, 고친 뒤 누군가 새로 사면 그때 고친 내용으로 바뀐다. 구매본은 그 독자가 산 시점의 내용이고 바뀌지 않는다. 위에 이어서:
+
+```sh
+# 산 직후의 소장본
+curl localhost:8080/posts/1/owned-copy -H "Authorization: Bearer $TOKEN"
+# {"postId":1,"title":"첫 유료 글","body":"본문입니다","accessPeriod":"PERMANENT","expiresAt":null}
+
+# 창작자가 글을 고친다. 글 상세는 고친 내용이고, 소장본은 그대로다
+curl -X PUT localhost:8080/posts/1 -H "Authorization: Bearer $WRITER" \
+  -H 'Content-Type: application/json' -d '{"title":"고친 제목","body":"지웠습니다","price":1000}'
+# {"id":1,"channelId":1,"title":"고친 제목","price":1000,"body":"지웠습니다","createdAt":"..."}
+curl localhost:8080/posts/1 -H "Authorization: Bearer $TOKEN"
+# {"id":1,"channelId":1,"title":"고친 제목","price":1000,"body":"지웠습니다","createdAt":"..."}
+curl localhost:8080/posts/1/owned-copy -H "Authorization: Bearer $TOKEN"
+# {"postId":1,"title":"첫 유료 글","body":"본문입니다","accessPeriod":"PERMANENT","expiresAt":null}
+
+# 다른 회원이 고친 글을 산다
+curl -X POST localhost:8080/members -H 'Content-Type: application/json' \
+  -d '{"email":"reader2@example.com","password":"password1","nickname":"독자2"}'
+READER2=$(curl -s -X POST localhost:8080/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"reader2@example.com","password":"password1"}' | sed 's/.*"accessToken":"\([^"]*\)".*/\1/')
+curl -X POST localhost:8080/charges -H "Authorization: Bearer $READER2" \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: charge-1' -d '{"amount":10000}'
+# {"id":2,"amount":10000,"status":"COMPLETED","createdAt":"..."}
+curl -X POST localhost:8080/posts/1/purchase -H "Authorization: Bearer $READER2"
+# {"id":3,"postId":1,"price":1000,"createdAt":"..."}
+
+# 먼저 산 독자의 소장본이 고친 내용으로 바뀐다. 구매본은 산 시점의 내용 그대로다
+curl localhost:8080/posts/1/owned-copy -H "Authorization: Bearer $TOKEN"
+# {"postId":1,"title":"고친 제목","body":"지웠습니다","accessPeriod":"PERMANENT","expiresAt":null}
+curl localhost:8080/posts/1/purchased-copy -H "Authorization: Bearer $TOKEN"
+# {"postId":1,"title":"첫 유료 글","body":"본문입니다","accessPeriod":"PERMANENT","expiresAt":null}
+curl localhost:8080/posts/1/purchased-copy -H "Authorization: Bearer $READER2"
+# {"postId":1,"title":"고친 제목","body":"지웠습니다","accessPeriod":"PERMANENT","expiresAt":null}
+
+# 창작자가 글을 삭제한다(204). 글 상세는 404이고, 소장본과 구매본은 보인다
+curl -X DELETE localhost:8080/posts/1 -H "Authorization: Bearer $WRITER"
+curl localhost:8080/posts/1 -H "Authorization: Bearer $TOKEN"
+# {"instance":"/posts/1","status":404,"title":"Not Found"}
+curl localhost:8080/posts/1/owned-copy -H "Authorization: Bearer $TOKEN"
+# {"postId":1,"title":"고친 제목","body":"지웠습니다","accessPeriod":"PERMANENT","expiresAt":null}
+curl localhost:8080/posts/1/purchased-copy -H "Authorization: Bearer $TOKEN"
+# {"postId":1,"title":"첫 유료 글","body":"본문입니다","accessPeriod":"PERMANENT","expiresAt":null}
+
+# 구매하지 않은 회원과 그 글의 창작자에게 소장본은 404다(구매본도 같다)
+curl -X POST localhost:8080/members -H 'Content-Type: application/json' \
+  -d '{"email":"stranger@example.com","password":"password1","nickname":"구경꾼"}'
+STRANGER=$(curl -s -X POST localhost:8080/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"stranger@example.com","password":"password1"}' | sed 's/.*"accessToken":"\([^"]*\)".*/\1/')
+curl localhost:8080/posts/1/owned-copy -H "Authorization: Bearer $STRANGER"
+# {"instance":"/posts/1/owned-copy","status":404,"title":"Not Found"}
+curl localhost:8080/posts/1/owned-copy -H "Authorization: Bearer $WRITER"
+# {"instance":"/posts/1/owned-copy","status":404,"title":"Not Found"}
+```
+
+이 채널은 열람 기간이 계속 제공(`PERMANENT`)이라 글이 삭제된 뒤에도 소장본을 계속 본다. 채널이 기간 한정(`LIMITED`)일 때 산 독자는 글이 삭제된 시각부터 14일 동안만 보고, 그동안 응답의 `expiresAt`에 볼 수 있는 기간이 끝나는 시각이 온다. 그 시각부터는 소장본과 구매본이 410이다. 14일은 손으로 기다릴 수 없어서 이 410은 위처럼 따라 해 볼 수 없고, `OwnedCopyTests`가 테스트용 시계로 확인한다. 구매에 적용되는 열람 기간은 산 시점의 채널 설정이라, 산 뒤에 창작자가 채널 설정을 바꿔도 이미 산 독자에게는 바뀌지 않는다. 소장본을 구매마다 복사하지 않고 글의 판으로 저장하는 이유는 `docs/adr/0006-owned-copy-as-post-revision.md`에 있다.
 
 ## 테스트
 

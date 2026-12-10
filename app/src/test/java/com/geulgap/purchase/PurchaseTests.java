@@ -274,7 +274,7 @@ class PurchaseTests {
 		assertThat(readerA.body()).contains("\"price\":2000,", "\"body\":\"본문\"");
 	}
 
-	// 삭제된 글을 구매한 독자가 보는 길은 소장본이 생길 때 따로 만든다.
+	// 삭제된 글을 구매한 독자가 보는 길은 글 상세가 아니라 소장본과 구매본 경로(/posts/{id}/owned-copy, /purchased-copy)다.
 	@Test
 	@DisplayName("구매한 글이 삭제되면 구매한 독자에게도 글 상세가 404다")
 	void hidesDeletedPostFromPurchasedReader() throws Exception {
