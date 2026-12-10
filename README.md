@@ -100,7 +100,7 @@ curl localhost:8080/charges/2 -H "Authorization: Bearer $TOKEN"
 창작자가 채널을 열고 유료 글을 쓴 뒤, 다른 회원이 충전해서 그 글을 산다. 빈 DB에서 `docker compose up --build`로 띄운 뒤:
 
 ```sh
-# 창작자: 가입, 로그인, 채널 열기, 1,000원짜리 글과 10,000원짜리 글 쓰기
+# 창작자: 가입, 로그인, 채널 열기, 1,000원짜리 글, 10,000원짜리 글, 무료 글 쓰기
 curl -X POST localhost:8080/members -H 'Content-Type: application/json' \
   -d '{"email":"writer@example.com","password":"password1","nickname":"글쓴이"}'
 WRITER=$(curl -s -X POST localhost:8080/auth/login -H 'Content-Type: application/json' \
@@ -114,6 +114,9 @@ curl -X POST localhost:8080/posts -H "Authorization: Bearer $WRITER" \
 curl -X POST localhost:8080/posts -H "Authorization: Bearer $WRITER" \
   -H 'Content-Type: application/json' -d '{"title":"비싼 글","body":"본문입니다","price":10000}'
 # {"id":2,"channelId":1,"title":"비싼 글","price":10000,"body":"본문입니다","createdAt":"..."}
+curl -X POST localhost:8080/posts -H "Authorization: Bearer $WRITER" \
+  -H 'Content-Type: application/json' -d '{"title":"무료 글","body":"본문입니다","price":0}'
+# {"id":3,"channelId":1,"title":"무료 글","price":0,"body":"본문입니다","createdAt":"..."}
 
 # 독자: 가입, 로그인, 10,000 충전
 curl -X POST localhost:8080/members -H 'Content-Type: application/json' \
@@ -124,9 +127,17 @@ curl -X POST localhost:8080/charges -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -H 'Idempotency-Key: charge-1' -d '{"amount":10000}'
 # {"id":1,"amount":10000,"status":"COMPLETED","createdAt":"..."}
 
+# 사기 전의 글 상세: 유료 글이라 body가 null이다
+curl localhost:8080/posts/1 -H "Authorization: Bearer $TOKEN"
+# {"id":1,"channelId":1,"title":"첫 유료 글","price":1000,"body":null,"createdAt":"..."}
+
 # 구매: 요청 본문이 없다
 curl -X POST localhost:8080/posts/1/purchase -H "Authorization: Bearer $TOKEN"
-# {"id":1,"postId":1,"price":1000,"createdAt":"..."}
+# {"id":1,"postId":1,"price":1000,"createdAt":"2026-12-10T12:03:46.700568Z"}
+
+# 같은 구매 요청을 한 번 더 보내면 같은 응답이 온다(id와 createdAt까지 같다). 포인트는 다시 빠지지 않는다
+curl -X POST localhost:8080/posts/1/purchase -H "Authorization: Bearer $TOKEN"
+# {"id":1,"postId":1,"price":1000,"createdAt":"2026-12-10T12:03:46.700568Z"}
 
 # 잔액과 포인트 내역
 curl localhost:8080/points -H "Authorization: Bearer $TOKEN"
@@ -135,14 +146,26 @@ curl localhost:8080/points/histories -H "Authorization: Bearer $TOKEN"
 # {"histories":[{"id":2,"type":"PURCHASE","amount":-1000,"balanceAfter":9000,"createdAt":"..."},
 #               {"id":1,"type":"CHARGE","amount":10000,"balanceAfter":10000,"createdAt":"..."}],"nextCursor":null}
 
+# 산 뒤의 글 상세: 본문이 온다
+curl localhost:8080/posts/1 -H "Authorization: Bearer $TOKEN"
+# {"id":1,"channelId":1,"title":"첫 유료 글","price":1000,"body":"본문입니다","createdAt":"..."}
+
 # 잔액 9,000으로 10,000원짜리 글을 사면 409이고 잔액은 그대로다
 curl -X POST localhost:8080/posts/2/purchase -H "Authorization: Bearer $TOKEN"
 # {"instance":"/posts/2/purchase","status":409,"title":"Conflict"}
+
+# 무료 글을 사면 409다. 무료 글은 사지 않고 본다
+curl -X POST localhost:8080/posts/3/purchase -H "Authorization: Bearer $TOKEN"
+# {"instance":"/posts/3/purchase","status":409,"title":"Conflict"}
+
+# 창작자가 자기 글을 사면 403이다. 창작자는 자기 글을 사지 않고 본다
+curl -X POST localhost:8080/posts/1/purchase -H "Authorization: Bearer $WRITER"
+# {"instance":"/posts/1/purchase","status":403,"title":"Forbidden"}
 ```
 
-같은 독자의 구매가 동시에 여러 개 와도 잔액이 맞도록 구매는 포인트 줄을 잠그고 차감한다. 왜 이 방법을 골랐는지는 `docs/adr/0004-concurrent-purchase-balance.md`에 있다.
+같은 독자의 구매가 동시에 여러 개 와도 잔액이 맞도록 구매는 포인트 줄을 잠그고 차감한다. 왜 이 방법을 골랐는지는 `docs/adr/0004-concurrent-purchase-balance.md`에 있다. 같은 글의 구매 요청이 두 번 오면 두 번째에는 처음 구매를 그대로 돌려준다. 이유와 실험 결과는 `docs/adr/0005-duplicate-requests.md`에 있다.
 
-한계: 같은 글을 다시 사면 포인트가 다시 빠진다(중복 구매 처리는 아직 없다).
+한계: 구매한 독자가 보는 것은 글의 지금 본문이고, 글이 삭제되면 구매한 독자도 볼 수 없다(글 상세가 404다).
 
 ## 테스트
 
