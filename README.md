@@ -12,7 +12,7 @@ docker compose up --build
 `JWT_SECRET`은 토큰 서명 키다. UTF-8로 32바이트 이상이어야 app이 뜨고, `openssl rand -base64 32`로 만들 수 있다.
 
 - 상태 확인: http://localhost:8080/actuator/health
-- API 문서: http://localhost:8080/swagger-ui.html
+- API 문서: http://localhost:8080/swagger-ui/index.html
 - mock-external 상태 확인: http://localhost:8081/actuator/health
 
 ## mock-external의 동작 설정
@@ -352,8 +352,10 @@ chmod 600 .env   # 다른 계정이 읽지 못하게 한다
 개발용 컴퓨터에서 확인하기: SSH 터널을 열면 개발용 컴퓨터의 8080과 8081이 서버의 app과 mock-external로 이어진다. 그러면 위의 "손으로 해 보기" 절들을 그대로 따라 할 수 있다. 터널을 여는 동안 개발용 컴퓨터의 로컬 Compose는 내려 둔다(같은 포트를 쓴다). 아래는 `.env.example`의 예처럼 18080과 18081로 열었을 때다.
 
 ```sh
-ssh -N -L 8080:127.0.0.1:18080 -L 8081:127.0.0.1:18081 <미니PC>
+ssh -N -o ExitOnForwardFailure=yes -L 8080:127.0.0.1:18080 -L 8081:127.0.0.1:18081 <미니PC>
 ```
+
+ssh는 개발용 컴퓨터의 포트를 잡지 못해도(앞서 연 터널이 아직 떠 있을 때처럼) 경고만 찍고 연결을 유지한다. 그러면 `localhost:8080`으로 보낸 요청이 이 터널이 아니라 그 포트를 먼저 잡은 쪽으로 간다. `ExitOnForwardFailure=yes`를 주면 그때 ssh가 바로 끝난다.
 
 내리기:
 
