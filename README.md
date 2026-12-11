@@ -12,7 +12,7 @@ docker compose up --build
 `JWT_SECRET`은 토큰 서명 키다. UTF-8로 32바이트 이상이어야 app이 뜨고, `openssl rand -base64 32`로 만들 수 있다.
 
 - 상태 확인: http://localhost:8080/actuator/health
-- API 문서: http://localhost:8080/swagger-ui.html
+- API 문서: http://localhost:8080/swagger-ui/index.html
 - mock-external 상태 확인: http://localhost:8081/actuator/health
 
 ## mock-external의 동작 설정
@@ -316,6 +316,61 @@ curl -X PUT localhost:8081/behavior -H 'Content-Type: application/json' -d '{}'
 - 발송이 걸리는 만큼 구매가 느려진다. 구매는 발송의 응답을 기다린 뒤에 답하고, 그동안 독자의 포인트 줄을 잠근 채로 있다.
 
 둘 다 일부러 이렇게 두었다. 알림과 통계를 구매와 같은 트랜잭션에 넣었을 때 무슨 일이 생기는지를 테스트로 고정해 두고, 구매 뒤 처리를 구매에서 떼어 낼 때 무엇이 달라지는지를 같은 테스트와 측정으로 보이기 위해서다.
+
+## 미니PC에 띄우기
+
+개발용 컴퓨터가 아닌 서버(미니PC 같은)에 띄워 두고 쓰는 절차다.
+
+준비: 서버에 Docker(Compose 포함), git, curl이 깔려 있어야 한다.
+
+받기:
+
+```sh
+git clone https://github.com/alexization/geulgap.git ~/geulgap
+cd ~/geulgap
+```
+
+폴더 이름이 Compose의 프로젝트 이름이 되고 DB 볼륨 이름(`geulgap_mysql-data`)에 들어간다. 나중에 폴더 이름을 바꾸면 다른 볼륨을 보게 되어 빈 DB로 뜬다.
+
+`.env` 두기:
+
+```sh
+cp .env.example .env
+chmod 600 .env   # 다른 계정이 읽지 못하게 한다
+```
+
+`MYSQL_PASSWORD`와 `JWT_SECRET`은 서버에서 새로 만들어 넣는다(`openssl rand -base64 32`). 개발용 컴퓨터의 `.env`를 복사해 오지 않는다. 서버의 다른 서비스와 포트가 겹치거나 서버가 밖에서 닿는 곳이면 `APP_BIND`와 `MOCK_EXTERNAL_BIND`의 주석을 풀어 `127.0.0.1:포트`로 넣는다. 모의 PG의 설정 API에는 인증이 없고 app은 HTTPS가 아니라서, 서버 안에서만 닿게 여는 것이 안전하다.
+
+띄우기:
+
+```sh
+./deploy.sh
+```
+
+지금 브랜치의 새 커밋을 받고(`git pull --ff-only`), 백그라운드로 빌드해 띄운 뒤, app과 mock-external의 상태 확인이 통과할 때까지 기다린다. 둘 다 통과하면 `app: UP (...)`과 `mock-external: UP (...)`을 찍고 끝나고, 2분 안에 통과하지 않으면 볼 로그를 알려 주고 실패로 끝난다. 새 버전을 올릴 때도, 서버를 재부팅한 뒤에도 같은 명령이다.
+
+개발용 컴퓨터에서 확인하기: SSH 터널을 열면 개발용 컴퓨터의 8080과 8081이 서버의 app과 mock-external로 이어진다. 그러면 위의 "손으로 해 보기" 절들을 그대로 따라 할 수 있다. 터널을 여는 동안 개발용 컴퓨터의 로컬 Compose는 내려 둔다(같은 포트를 쓴다). 아래는 `.env.example`의 예처럼 18080과 18081로 열었을 때다.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 8080:127.0.0.1:18080 -L 8081:127.0.0.1:18081 <미니PC>
+```
+
+ssh는 개발용 컴퓨터의 포트를 잡지 못해도(앞서 연 터널이 아직 떠 있을 때처럼) 경고만 찍고 연결을 유지한다. 그러면 `localhost:8080`으로 보낸 요청이 이 터널이 아니라 그 포트를 먼저 잡은 쪽으로 간다. `ExitOnForwardFailure=yes`를 주면 그때 ssh가 바로 끝난다.
+
+내리기:
+
+```sh
+docker compose down      # 컨테이너만 지운다. DB 데이터는 남는다
+docker compose down -v   # DB 데이터까지 지운다
+docker compose logs -f app   # 로그 보기
+```
+
+한계:
+
+- 재시작 정책이 없다. 서버가 재부팅되면 `./deploy.sh`를 다시 실행한다.
+- `MYSQL_PASSWORD`는 DB를 처음 만들 때만 적용된다. 띄운 뒤에 `.env`의 값을 바꾸면 app이 DB에 붙지 못한다.
+- 새 버전을 올리는 동안 app이 잠깐 내려간다. 그동안의 요청은 실패한다.
+- 새 버전을 올리면서 `mock-external`이 다시 만들어지면 "충전을 손으로 해 보기"의 한계에 적은 대로 대기 충전이 실패로 바뀐다.
 
 ## 테스트
 
