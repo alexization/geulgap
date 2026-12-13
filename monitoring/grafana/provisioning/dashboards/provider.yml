@@ -1,0 +1,9 @@
+apiVersion: 1
+
+providers:
+  - name: geulgap
+    type: file
+    # 화면에서 고친 것은 저장되지 않는다. 고치려면 monitoring/grafana/dashboards의 파일을 고친다.
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/dashboards

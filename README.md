@@ -5,7 +5,7 @@
 ## 실행
 
 ```sh
-cp .env.example .env   # MYSQL_PASSWORD, JWT_SECRET, MYSQL_EXPORTER_PASSWORD를 바꾼다
+cp .env.example .env   # MYSQL_PASSWORD, JWT_SECRET, MYSQL_EXPORTER_PASSWORD, GRAFANA_ADMIN_PASSWORD를 바꾼다
 docker compose up --build
 ```
 
@@ -15,6 +15,7 @@ docker compose up --build
 - API 문서: http://localhost:8080/swagger-ui/index.html
 - mock-external 상태 확인: http://localhost:8081/actuator/health
 - Prometheus의 수집 대상: http://localhost:9090/targets
+- 대시보드: http://localhost:3000/d/geulgap (계정 `admin`)
 
 ## mock-external의 동작 설정
 
@@ -324,6 +325,17 @@ Prometheus가 5초마다 app(관리 포트 8090의 `/actuator/prometheus`)과 my
 
 http://localhost:9090 에서 지표를 조회한다. 수집 대상 둘(`app`, `mysql`)이 `UP`인지는 http://localhost:9090/targets 에서 본다.
 
+대시보드는 http://localhost:3000/d/geulgap 에서 본다. 계정은 `admin`이고 비밀번호는 `.env`의 `GRAFANA_ADMIN_PASSWORD`다. Grafana가 뜰 때 `monitoring/grafana/` 아래의 파일을 읽어 Prometheus 데이터 소스와 이 대시보드를 만든다.
+
+위에서 아래로 읽는다. 위쪽 "증상" 줄에서 독자가 겪는 것(얼마나 오는가, 얼마나 기다리는가, 실패하는가)을 먼저 보고, 나빠진 시각을 아래쪽 "원인" 줄에서 짚는다. 한 패널 위에 마우스를 올리면 모든 패널에 같은 시각의 세로선이 뜬다.
+
+- "증상" 줄: app이 떠 있는가, MySQL에 붙는가, 엔드포인트별 초당 요청 수와 5xx 비율, P50·P95·P99다. P95에는 조회 합격선(200ms, 1s)이 가로선으로 그어져 있다.
+- "원인" 줄: CPU, 힙, GC가 멈춘 시간, 요청 스레드, 커넥션 풀과 커넥션을 기다리고 쥔 시간, PG와 발송을 부른 시간, 그리고 MySQL의 슬로우 쿼리, 실행 중인 쿼리 수, 읽은 줄 수, 버퍼 풀 적중률이다.
+
+증상 패널은 엔드포인트마다 선이 하나이고 선의 이름은 `GET /posts`처럼 메서드와 경로다. 범례에서 이름을 누르면 그 선만 남는다.
+
+대시보드 파일은 `monitoring/grafana/dashboards/geulgap.json`이다. 화면에서 고친 것은 저장되지 않는다(저장을 누르면 파일에서 만든 대시보드라 저장할 수 없다는 안내가 뜬다). 화면에서 고쳐 본 뒤 오른쪽의 Export에서 "Export as code"를 열고, "Advanced options"의 Model을 Classic으로 바꿔 받은 JSON으로 파일을 덮어쓴다. Model의 기본값은 V2 Resource라서 바꾸지 않고 받으면 파일과 모양이 다르다. Grafana가 이 폴더를 10초마다 다시 읽어서, 파일을 고치면 다시 띄우지 않아도 반영된다.
+
 app은 응답 시간을 경계 14개(5ms, 10ms, 25ms, 50ms, 100ms, 200ms, 300ms, 500ms, 1s, 2s, 3s, 5s, 10s, 30s)로 나눠 칸마다 건수를 센다. 조회 합격선(200ms, 1s), 외부 호출을 기다리는 한도(3s), 커넥션을 기다리는 한도(30s)를 경계에 넣어서, 그 시간 안에 끝난 요청의 비율은 어림하지 않고 센 값 그대로 나온다. 경계는 `app/src/main/resources/application.properties`에 있다.
 
 MySQL은 0.1초 넘게 걸린 쿼리를 데이터 폴더의 `slow.log`에 남긴다. 다른 트랜잭션의 줄 잠금을 기다린 시간도 0.1초에 들어간다.
@@ -334,10 +346,13 @@ docker compose exec mysql tail -n 50 /var/lib/mysql/slow.log
 
 한계:
 
-- 지표와 Prometheus 화면에는 인증이 없다. 그래서 app의 관리 포트와 mysqld_exporter는 호스트에 열지 않고, Prometheus는 그 컴퓨터 안(`127.0.0.1`)에만 연다.
+- 지표와 Prometheus 화면에는 인증이 없다. 그래서 app의 관리 포트와 mysqld_exporter는 호스트에 열지 않고, Prometheus는 그 컴퓨터 안(`127.0.0.1`)에만 연다. Grafana는 로그인이 있지만 HTTPS가 아니라서 Prometheus와 같이 그 컴퓨터 안에만 연다.
 - 이 설정을 넣기 전에 만든 DB 볼륨에는 mysqld_exporter가 쓰는 `exporter` 계정이 없다. 그러면 `mysql` 대상은 `UP`이어도 `mysql_up`이 0이다. `docker compose down -v`로 볼륨을 지우고 다시 띄운다. DB 데이터가 전부 지워진다.
 - `MYSQL_EXPORTER_PASSWORD`는 DB를 처음 만들 때만 적용된다. 띄운 뒤에 `.env`의 값을 바꾸면 mysqld_exporter가 MySQL에 붙지 못한다.
 - `slow.log`는 스스로 줄어들지 않는다.
+- MySQL이 쓰는 CPU는 대시보드에 없다. CPU 패널의 호스트 전체에서 app을 뺀 값에는 MySQL 말고도 그 컴퓨터의 다른 프로세스가 전부 들어 있다. 정확한 값은 `docker stats`로 본다.
+- 요청이 없는 동안에는 P50·P95·P99, 5xx 비율, 평균 시간 패널에 선이 없다.
+- `GRAFANA_ADMIN_PASSWORD`는 Grafana를 처음 띄울 때만 적용된다. 바꾸려면 Grafana의 볼륨만 지우고 다시 띄운다(`docker compose rm -sf grafana && docker volume rm geulgap_grafana-data && docker compose up -d grafana`). 대시보드와 데이터 소스는 파일에서 다시 생긴다.
 
 ## 미니PC에 띄우기
 
@@ -361,7 +376,7 @@ cp .env.example .env
 chmod 600 .env   # 다른 계정이 읽지 못하게 한다
 ```
 
-`MYSQL_PASSWORD`와 `JWT_SECRET`은 서버에서 새로 만들어 넣는다(`openssl rand -base64 32`). `MYSQL_EXPORTER_PASSWORD`도 새로 만든다(`openssl rand -hex 24`). 개발용 컴퓨터의 `.env`를 복사해 오지 않는다. 서버의 다른 서비스와 포트가 겹치거나 서버가 밖에서 닿는 곳이면 `APP_BIND`, `MOCK_EXTERNAL_BIND`, `PROMETHEUS_BIND`의 주석을 풀어 `127.0.0.1:포트`로 넣는다. 모의 PG의 설정 API와 Prometheus에는 인증이 없고 app은 HTTPS가 아니라서, 서버 안에서만 닿게 여는 것이 안전하다.
+`MYSQL_PASSWORD`와 `JWT_SECRET`은 서버에서 새로 만들어 넣는다(`openssl rand -base64 32`). `MYSQL_EXPORTER_PASSWORD`와 `GRAFANA_ADMIN_PASSWORD`도 새로 만든다(`openssl rand -hex 24`). 개발용 컴퓨터의 `.env`를 복사해 오지 않는다. 서버의 다른 서비스와 포트가 겹치거나 서버가 밖에서 닿는 곳이면 `APP_BIND`, `MOCK_EXTERNAL_BIND`, `PROMETHEUS_BIND`, `GRAFANA_BIND`의 주석을 풀어 `127.0.0.1:포트`로 넣는다. 모의 PG의 설정 API와 Prometheus에는 인증이 없고 app은 HTTPS가 아니라서, 서버 안에서만 닿게 여는 것이 안전하다.
 
 띄우기:
 
@@ -371,21 +386,21 @@ chmod 600 .env   # 다른 계정이 읽지 못하게 한다
 
 지금 브랜치의 새 커밋을 받고(`git pull --ff-only`), 백그라운드로 빌드해 띄운 뒤, app과 mock-external의 상태 확인이 통과할 때까지 기다린다. 둘 다 통과하면 `app: UP (...)`과 `mock-external: UP (...)`을 찍고 끝나고, 2분 안에 통과하지 않으면 볼 로그를 알려 주고 실패로 끝난다. 새 버전을 올릴 때도, 서버를 재부팅한 뒤에도 같은 명령이다.
 
-개발용 컴퓨터에서 확인하기: SSH 터널을 열면 개발용 컴퓨터의 8080, 8081, 9090이 서버의 app, mock-external, Prometheus로 이어진다. 그러면 위의 "손으로 해 보기" 절들과 "지표 보기"를 그대로 따라 할 수 있다. 터널을 여는 동안 개발용 컴퓨터의 로컬 Compose는 내려 둔다(같은 포트를 쓴다). 아래는 `.env.example`의 예처럼 18080, 18081, 19090으로 열었을 때다.
+개발용 컴퓨터에서 확인하기: SSH 터널을 열면 개발용 컴퓨터의 8080, 8081, 9090, 3000이 서버의 app, mock-external, Prometheus, Grafana로 이어진다. 그러면 위의 "손으로 해 보기" 절들과 "지표 보기"를 그대로 따라 할 수 있다. 터널을 여는 동안 개발용 컴퓨터의 로컬 Compose는 내려 둔다(같은 포트를 쓴다). 아래는 `.env.example`의 예처럼 18080, 18081, 19090, 13000으로 열었을 때다.
 
 ```sh
-ssh -N -o ExitOnForwardFailure=yes -L 8080:127.0.0.1:18080 -L 8081:127.0.0.1:18081 -L 9090:127.0.0.1:19090 <미니PC>
+ssh -N -o ExitOnForwardFailure=yes -L 8080:127.0.0.1:18080 -L 8081:127.0.0.1:18081 -L 9090:127.0.0.1:19090 -L 3000:127.0.0.1:13000 <미니PC>
 ```
 
 ssh는 개발용 컴퓨터의 포트를 잡지 못해도(앞서 연 터널이 아직 떠 있을 때처럼) 경고만 찍고 연결을 유지한다. 그러면 `localhost:8080`으로 보낸 요청이 이 터널이 아니라 그 포트를 먼저 잡은 쪽으로 간다. `ExitOnForwardFailure=yes`를 주면 그때 ssh가 바로 끝난다.
 
-같은 내부망의 다른 컴퓨터에서 app에 바로 요청을 보내려면(SSH 터널을 거치지 않고) `APP_BIND`를 서버의 내부망 주소로 연다(`APP_BIND=<서버의 내부망 주소>:18080`). 열기 전에 공유기 관리 화면에서 그 포트가 인터넷에서 서버로 넘어오지 않는지 확인한다. 포트포워드 목록에 그 포트가 없고, DMZ처럼 모든 포트를 한 기기로 넘기는 설정이 서버를 가리키지 않아야 한다. app은 HTTPS가 아니라서 요청과 토큰이 내부망에 암호화되지 않은 채로 오간다. mock-external과 Prometheus는 인증이 없으니 내부망에도 열지 않고 `127.0.0.1`에 둔다.
+같은 내부망의 다른 컴퓨터에서 app에 바로 요청을 보내려면(SSH 터널을 거치지 않고) `APP_BIND`를 서버의 내부망 주소로 연다(`APP_BIND=<서버의 내부망 주소>:18080`). 열기 전에 공유기 관리 화면에서 그 포트가 인터넷에서 서버로 넘어오지 않는지 확인한다. 포트포워드 목록에 그 포트가 없고, DMZ처럼 모든 포트를 한 기기로 넘기는 설정이 서버를 가리키지 않아야 한다. app은 HTTPS가 아니라서 요청과 토큰이 내부망에 암호화되지 않은 채로 오간다. mock-external과 Prometheus는 인증이 없고 Grafana는 HTTPS가 아니니, 셋은 내부망에도 열지 않고 `127.0.0.1`에 둔다.
 
 내리기:
 
 ```sh
 docker compose down      # 컨테이너만 지운다. DB 데이터는 남는다
-docker compose down -v   # DB 데이터까지 지운다
+docker compose down -v   # DB 데이터와 모아 둔 지표까지 지운다
 docker compose logs -f app   # 로그 보기
 ```
 
