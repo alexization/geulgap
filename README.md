@@ -354,6 +354,12 @@ docker compose exec mysql tail -n 50 /var/lib/mysql/slow.log
 - 요청이 없는 동안에는 P50·P95·P99, 5xx 비율, 평균 시간 패널에 선이 없다.
 - `GRAFANA_ADMIN_PASSWORD`는 Grafana를 처음 띄울 때만 적용된다. 바꾸려면 Grafana의 볼륨만 지우고 다시 띄운다(`docker compose rm -sf grafana && docker volume rm geulgap_grafana-data && docker compose up -d grafana`). 대시보드와 데이터 소스는 파일에서 다시 생긴다.
 
+## 부하용 데이터 채우기
+
+부하를 걸기 전에 빈 DB에 회원 100만 명, 글 100만 개, 구매 300만 건과 거기 딸린 줄을 채운다. app을 거치지 않고 SQL로 직접 넣고, app의 규칙(잔액은 포인트 내역의 합, 구매마다 열람 권한 하나 등)을 어기지 않았는지는 검증 쿼리로 센다. 채운 직후의 DB를 묶어 두었다가 부하를 건 뒤 되돌리는 스크립트도 있다.
+
+무엇이 채워지는지와 실행 방법은 [loadtest/data/README.md](loadtest/data/README.md)에 있다.
+
 ## 미니PC에 띄우기
 
 개발용 컴퓨터가 아닌 서버(미니PC 같은)에 띄워 두고 쓰는 절차다.
