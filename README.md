@@ -11,7 +11,7 @@ docker compose up --build
 
 `JWT_SECRET`은 토큰 서명 키다. UTF-8로 32바이트 이상이어야 app이 뜨고, `openssl rand -base64 32`로 만들 수 있다.
 
-- 상태 확인: http://localhost:8080/actuator/health
+- 상태 확인: http://localhost:8080/readyz
 - API 문서: http://localhost:8080/swagger-ui/index.html
 - mock-external 상태 확인: http://localhost:8081/actuator/health
 

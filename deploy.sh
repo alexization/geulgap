@@ -7,11 +7,13 @@ git pull --ff-only
 docker compose up -d --build
 
 # up -d는 컨테이너를 시작만 시키고 돌아온다. 마이그레이션 실패처럼 뜨다가 죽는 경우를 여기서 잡는다.
-for target in app:8080 mock-external:8081; do
-  service=${target%:*}
-  address=$(docker compose port "$service" "${target#*:}")
+for target in app:8080/readyz mock-external:8081/actuator/health; do
+  service=${target%%:*}
+  port=${target#*:}
+  port=${port%%/*}
+  address=$(docker compose port "$service" "$port")
   tries=0
-  until curl -fsS "http://$address/actuator/health" >/dev/null 2>&1; do
+  until curl -fsS "http://$address/${target#*/}" >/dev/null 2>&1; do
     tries=$((tries + 1))
     if [ "$tries" -ge 60 ]; then
       echo "$service: 2분 안에 뜨지 않았다. 로그는 docker compose logs $service" >&2
