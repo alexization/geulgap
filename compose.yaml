@@ -1,13 +1,18 @@
 services:
   mysql:
     image: mysql:8.4
+    # 0.1초 넘게 걸린 쿼리를 데이터 폴더의 slow.log에 남긴다.
+    # 상대 경로로 주면 이미지의 시작 스크립트가 그 폴더를 /로 보고 / 전체의 소유자를 바꾸려다 실패한다.
+    command: ["--slow-query-log=ON", "--long-query-time=0.1", "--slow-query-log-file=/var/lib/mysql/slow.log"]
     environment:
       MYSQL_DATABASE: geulgap
       MYSQL_USER: geulgap
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?.env에 MYSQL_PASSWORD를 넣는다(.env.example 참고)}
       MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_EXPORTER_PASSWORD: ${MYSQL_EXPORTER_PASSWORD:?.env에 MYSQL_EXPORTER_PASSWORD를 넣는다(.env.example 참고)}
     volumes:
       - mysql-data:/var/lib/mysql
+      - ./monitoring/mysql/create-exporter-user.sh:/docker-entrypoint-initdb.d/create-exporter-user.sh:ro
     healthcheck:
       # 127.0.0.1(TCP)로 물어야 초기화 중인 임시 서버를 준비 완료로 착각하지 않는다.
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
@@ -40,5 +45,20 @@ services:
     ports:
       - "${MOCK_EXTERNAL_BIND:-8081}:8081"
 
+  mysqld-exporter:
+    image: prom/mysqld-exporter:v0.21.0
+    command: ["--mysqld.address=mysql:3306", "--mysqld.username=exporter"]
+    environment:
+      MYSQLD_EXPORTER_PASSWORD: ${MYSQL_EXPORTER_PASSWORD}
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "${PROMETHEUS_BIND:-127.0.0.1:9090}:9090"
+
 volumes:
   mysql-data:
+  prometheus-data:

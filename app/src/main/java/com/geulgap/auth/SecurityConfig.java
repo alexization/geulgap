@@ -24,7 +24,8 @@ class SecurityConfig {
 				.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
 				.requestMatchers(HttpMethod.POST, "/members", "/auth/login").permitAll()
 				.requestMatchers(HttpMethod.GET, "/channels/*", "/channels/*/posts", "/posts", "/posts/*").permitAll()
-				.requestMatchers("/actuator/health", "/v3/api-docs/**", "/swagger-ui/**").permitAll()
+				// 지표와 /actuator/health는 관리 포트에만 있고, 서비스 포트의 상태 확인은 /readyz다.
+				.requestMatchers("/readyz", "/actuator/health", "/actuator/prometheus", "/v3/api-docs/**", "/swagger-ui/**").permitAll()
 				.anyRequest().authenticated())
 			.oauth2ResourceServer((resourceServer) -> resourceServer.jwt(Customizer.withDefaults()));
 		return http.build();
